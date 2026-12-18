@@ -1,10 +1,13 @@
 package com.handfree.app
 
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,7 +35,9 @@ class AppSmokeTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val directory = instrumentation.targetContext.getExternalFilesDir("screenshots")!!
         directory.mkdirs()
-        val bitmap = instrumentation.uiAutomation.takeScreenshot()
+        // Compose waits for a rendered frame before PixelCopy; UiAutomation can
+        // otherwise return the previous screen immediately after navigation.
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val image = File(directory, "$name.png")
         image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
