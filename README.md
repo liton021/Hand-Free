@@ -20,7 +20,7 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 
 [Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) প্রতিটি `main` push ও pull request-এ unit tests, Android lint এবং debug APK ও instrumentation-test compilation চালায়। সফল run-এর **Artifacts** থেকে `hand-free-v0.1.0-debug.apk` নামান। এটি ইনস্টলযোগ্য debug build; production release signing এখনও সেটআপ করা হয়নি।
 
-Workflow-এর **Run workflow → phone_tests** চালু করলে Android 15 emulator-এ home ও settings UI test চলে এবং screenshots পাওয়া যায়। ফোনের আসল মাইক্রোফোন, speech service এবং তৃতীয় পক্ষের অ্যাপে সম্পূর্ণ agent loop বাস্তব ডিভাইসে যাচাই করতে হবে। CI কখনো আসল AI key ব্যবহার করে না।
+Workflow-এর **Run workflow → phone_tests** চালু করলে Android 15 emulator-এ home ও settings UI test চলে এবং screenshots পাওয়া যায়। একটি disposable emulator-এ Accessibility চালু করে Android Settings-এর UI পড়া, বদলে যাওয়া স্ক্রিনে ট্যাপ আটকে দেওয়া এবং হোমে ফেরা পরীক্ষা করা হয়। ফোনের আসল মাইক্রোফোন, speech service এবং তৃতীয় পক্ষের অ্যাপে সম্পূর্ণ agent loop বাস্তব ডিভাইসে যাচাই করতে হবে। CI কখনো আসল AI key ব্যবহার করে না।
 
 ## ফোনে ব্যবহার
 
