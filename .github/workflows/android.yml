@@ -81,12 +81,7 @@ jobs:
           profile: pixel_4
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
-      - name: Collect screenshots
-        if: always()
-        run: |
-          mkdir -p screenshots
-          adb pull /sdcard/Android/data/com.handfree.app/files/screenshots/. screenshots/ || true
+          script: bash .github/scripts/phone-tests.sh
       - name: Upload phone screenshots and reports
         if: always()
         uses: actions/upload-artifact@v7
