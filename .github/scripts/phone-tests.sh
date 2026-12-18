@@ -6,6 +6,6 @@ set -uo pipefail
 test_status=0
 ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace || test_status=$?
 mkdir -p screenshots
-adb pull /sdcard/Android/data/com.handfree.app/files/screenshots/. screenshots/ || true
+adb pull /sdcard/Download/hand-free-screenshots/. screenshots/ || true
 adb logcat -d -s AndroidRuntime HandFree TestRunner > screenshots/device-logcat.txt || true
 exit "$test_status"

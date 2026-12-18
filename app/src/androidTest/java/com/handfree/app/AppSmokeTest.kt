@@ -33,7 +33,15 @@ class AppSmokeTest {
         val directory = instrumentation.targetContext.getExternalFilesDir("screenshots")!!
         directory.mkdirs()
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
-        File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val image = File(directory, "$name.png")
+        image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
+        // Gradle uninstalls the tested app on completion, deleting app-scoped files.
+        // Preserve the pictures in shared storage on this disposable CI emulator.
+        listOf("mkdir -p /sdcard/Download/hand-free-screenshots", "cp ${image.absolutePath} /sdcard/Download/hand-free-screenshots/$name.png").forEach { command ->
+            instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+            }
+        }
     }
 }
