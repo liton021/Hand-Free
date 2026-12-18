@@ -4,20 +4,63 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppSettingsTest {
-    @Test fun `accepts HTTPS provider base URLs`() {
-        assertNull(AppSettings.endpointError("https://api.openai.com/v1"))
-        assertNull(AppSettings.endpointError("https://gateway.example.com:8443/openai/v1/"))
+    @Test fun `accepts HTTPS Google and compatible provider URLs`() {
+        assertNull(ModelConnection.endpointError(ModelConnection.GOOGLE_ENDPOINT))
+        assertNull(ModelConnection.endpointError("https://gateway.example.com:8443/openai/v1/"))
     }
 
-    @Test fun `rejects endpoints containing credentials query strings or cleartext`() {
+    @Test fun `rejects credentials query strings and cleartext`() {
         listOf("http://example.com/v1", "https://user:secret@example.com", "https://example.com?key=secret", "https://example.com/#fragment", "not a URL").forEach {
-            assertNotNull(it, AppSettings.endpointError(it))
+            assertNotNull(it, ModelConnection.endpointError(it))
         }
     }
 
-    @Test fun `configuration requires both a key and a model`() {
-        assertFalse(AppSettings().configured)
-        assertTrue(AppSettings(apiKey = "example").configured)
-        assertFalse(AppSettings(apiKey = "example", model = "").configured)
+    @Test fun `new installations default to three Google roles sharing one key`() {
+        val defaults = AppSettings()
+        assertFalse(defaults.configured)
+        assertTrue(ModelRole.entries.all { defaults.connection(it).provider == ApiProvider.Google })
+        val ready = defaults.copy(agent = defaults.agent.copy(apiKey = "test-key"))
+        assertTrue(ready.configurationError(), ready.configured)
+        assertEquals("test-key", ready.resolved(ModelRole.Speech).apiKey)
+        assertFalse(ready.usesVisionHelper)
+        assertEquals(SpeechMode.Cloud, ready.speechMode)
+    }
+
+    @Test fun `a text-only agent automatically uses the vision helper`() {
+        val defaults = AppSettings()
+        val settings = defaults.copy(agent = defaults.agent.copy(apiKey = "test-key", supportsVision = false))
+        assertTrue(settings.usesVisionHelper)
+        assertTrue(settings.configured)
+        assertFalse(settings.copy(visionMode = VisionMode.Off).usesVisionHelper)
+        assertTrue(settings.copy(agent = settings.agent.copy(supportsVision = true), visionMode = VisionMode.Separate).usesVisionHelper)
+    }
+
+    @Test fun `all roles accept independent providers and keys`() {
+        val settings = AppSettings(
+            agent = ModelConnection.defaults(ModelRole.Agent).copy(apiKey = "agent-only", supportsVision = false),
+            vision = ModelConnection.defaults(ModelRole.Vision, ApiProvider.OpenAiCompatible).copy(apiKey = "vision-only", useAgentKey = false),
+            speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "speech-only", useAgentKey = false),
+        )
+        assertTrue(settings.configurationError(), settings.configured)
+        assertEquals("agent-only", settings.resolved(ModelRole.Agent).apiKey)
+        assertEquals("vision-only", settings.resolved(ModelRole.Vision).apiKey)
+        assertEquals("speech-only", settings.resolved(ModelRole.Speech).apiKey)
+    }
+
+    @Test fun `sharing never sends the agent key to a different provider or endpoint`() {
+        val settings = AppSettings(agent = ModelConnection(apiKey = "agent-secret"),
+            speech = ModelConnection.defaults(ModelRole.Speech).copy(endpoint = "https://other.example.com/v1beta", useAgentKey = true))
+        assertFalse(settings.canShareAgentKey(settings.speech))
+        assertFalse(settings.configured)
+        assertTrue(runCatching { settings.resolved(ModelRole.Speech) }.isFailure)
+        assertFalse(settings.copy(speech = settings.speech.copy(provider = ApiProvider.OpenAiCompatible, endpoint = settings.agent.endpoint)).configured)
+    }
+
+    @Test fun `unused helper and device TTS do not require cloud keys`() {
+        val settings = AppSettings(agent = ModelConnection(apiKey = "agent-key"),
+            speechMode = SpeechMode.Device, speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "", useAgentKey = false),
+            vision = ModelConnection.defaults(ModelRole.Vision).copy(apiKey = "", useAgentKey = false))
+        assertTrue(settings.configured)
+        assertFalse(settings.copy(agent = settings.agent.copy(supportsVision = false)).configured)
     }
 }

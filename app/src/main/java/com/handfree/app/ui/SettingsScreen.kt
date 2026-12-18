@@ -1,13 +1,7 @@
 package com.handfree.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -15,80 +9,143 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.handfree.app.data.AppSettings
+import com.handfree.app.data.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettings) -> String?) {
-    var endpoint by remember { mutableStateOf(settings.endpoint) }
-    var model by remember { mutableStateOf(settings.model) }
-    var apiKey by remember { mutableStateOf(settings.apiKey) }
-    var language by remember { mutableStateOf(settings.language) }
-    var onDevice by remember { mutableStateOf(settings.preferOnDevice) }
-    var reveal by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(settings) }
+    var role by remember { mutableStateOf(ModelRole.Agent) }
+    var reveal by remember(role) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val profile = draft.connection(role)
+    fun update(connection: ModelConnection) { draft = draft.withConnection(role, connection); error = null }
     BackHandler(onBack = onBack)
     Scaffold(containerColor = Cloud, topBar = {
-        TopAppBar(title = { Text("সেটিংস") }, navigationIcon = {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "ফিরে যান") }
-        })
+        Column {
+            TopAppBar(title = { Text("মডেল ও কণ্ঠ") }, navigationIcon = {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "ফিরে যান") }
+            })
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModelRole.entries.forEach { option ->
+                    FilterChip(role == option, { role = option; error = null }, label = { Text(option.label) },
+                        modifier = Modifier.weight(1f).testTag("role-${option.name}"))
+                }
+            }
+        }
     }) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Text("AI সংযোগ", fontSize = 24.sp, fontWeight = FontWeight.Medium)
-            Text("Tool calling সমর্থিত OpenAI-compatible সেবা ব্যবহার করুন। আপনার নির্দেশ ও দৃশ্যমান স্ক্রিনের লেখা এই সেবায় যাবে।", color = Slate, lineHeight = 24.sp)
-            OutlinedTextField(endpoint, { endpoint = it; error = null }, label = { Text("API base URL") },
-                placeholder = { Text("https://api.openai.com/v1") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), supportingText = { Text("শেষে /chat/completions যোগ করবেন না।") })
-            OutlinedTextField(model, { model = it; error = null }, label = { Text("Model ID") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
-            OutlinedTextField(apiKey, { apiKey = it; error = null }, label = { Text("API key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                trailingIcon = { IconButton(onClick = { reveal = !reveal }) {
-                    Icon(if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (reveal) "Key লুকান" else "Key দেখুন")
-                } }, supportingText = { Text("Key ফোনের Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়।") })
+        Column(Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(when (role) { ModelRole.Agent -> "কথা বুঝবে, কাজ করবে"; ModelRole.Vision -> "প্রয়োজনে স্ক্রিন দেখবে"; ModelRole.Speech -> "উত্তর কণ্ঠে শোনাবে" },
+                fontSize = 24.sp, fontWeight = FontWeight.Medium)
+            Text(when (role) {
+                ModelRole.Agent -> "এই মডেল আপনার সঙ্গে কথা বলবে ও ফোনে কাজের সিদ্ধান্ত নেবে। Google Gemini অথবা tool calling সমর্থিত OpenAI-compatible API দিন।"
+                ModelRole.Vision -> "মূল মডেল দেখতে চাইলে নিজের vision ব্যবহার করবে। সেটি ছবি বুঝতে না পারলে এই সহায়ক মডেল স্ক্রিন দেখে প্রশ্নের উত্তর দেবে।"
+                ModelRole.Speech -> "মূল মডেলের লেখা উত্তর এই TTS মডেল কণ্ঠে শোনাবে। সেবাটির speech generation সমর্থন থাকতে হবে।"
+            }, color = Slate, lineHeight = 24.sp)
+
+            if (role == ModelRole.Vision) {
+                Text("স্ক্রিন বোঝার পদ্ধতি", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(VisionMode.Automatic to "স্বয়ংক্রিয়", VisionMode.Separate to "আলাদা মডেল", VisionMode.Off to "বন্ধ").forEach { (mode, label) ->
+                        FilterChip(draft.visionMode == mode, { draft = draft.copy(visionMode = mode) }, label = { Text(label) })
+                    }
+                }
+                Text(when {
+                    draft.visionMode == VisionMode.Off -> "শুধু Accessibility-এর লেখা ও বাটন পড়ে কাজ করবে।"
+                    draft.usesVisionHelper -> "স্ক্রিনের ছবি নিচের ভিশন সংযোগে যাবে; বর্ণনা মূল মডেল পাবে।"
+                    else -> "মূল মডেলের vision চালু আছে। সে সরাসরি screenshot পাবে; নিচের সহায়ক সংযোগ আপাতত ব্যবহার হবে না।"
+                }, color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+                Text("Screenshot-এর জন্য Android 11+ লাগবে। ছবি কেবল সক্রিয় সেশনে, মডেল দেখতে চাইলে পাঠানো হয়।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+            }
+            if (role == ModelRole.Speech) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilterChip(draft.speechMode == SpeechMode.Cloud, { draft = draft.copy(speechMode = SpeechMode.Cloud) }, label = { Text("API দিয়ে কণ্ঠ") })
+                    FilterChip(draft.speechMode == SpeechMode.Device, { draft = draft.copy(speechMode = SpeechMode.Device) }, label = { Text("ফোনের TTS") })
+                }
+            }
+
+            if (role != ModelRole.Speech || draft.speechMode == SpeechMode.Cloud) {
+                Text("সেবা", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ApiProvider.entries.forEach { provider ->
+                        FilterChip(profile.provider == provider, {
+                            val next = ModelConnection.defaults(role, provider).copy(useAgentKey = role != ModelRole.Agent && draft.agent.provider == provider &&
+                                draft.agent.endpoint.trimEnd('/') == ModelConnection.defaults(role, provider).endpoint)
+                            update(next)
+                            if (role == ModelRole.Speech) draft = draft.copy(voice = if (provider == ApiProvider.Google) "Kore" else "alloy")
+                        }, label = { Text(provider.label) }, modifier = Modifier.testTag("provider-${provider.name}"))
+                    }
+                }
+                OutlinedTextField(profile.endpoint, { update(profile.copy(endpoint = it)) }, label = { Text("API base URL") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("api-endpoint"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    supportingText = { Text(if (profile.provider == ApiProvider.Google) "Google-এর জন্য /v1beta পর্যন্ত দিন।" else "Base URL দিন; /chat/completions বা /audio/speech যোগ করবেন না।") })
+                OutlinedTextField(profile.model, { update(profile.copy(model = it)) }, label = { Text("Model ID") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("model-id"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
+
+                if (role != ModelRole.Agent) SettingSwitch("মূল মডেলের API key ব্যবহার", "একই সেবা ও একই base URL হলে একটি key ব্যবহার করা যায়।",
+                    profile.useAgentKey) { share ->
+                    if (!share || draft.canShareAgentKey(profile)) update(profile.copy(useAgentKey = share))
+                    else error = "আগে মূল মডেলের মতো একই সেবা ও base URL বেছে নিন, অথবা আলাদা key দিন।"
+                }
+                if (role == ModelRole.Agent || !profile.useAgentKey) {
+                    OutlinedTextField(profile.apiKey, { update(profile.copy(apiKey = it)) }, label = { Text("API key") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("api-key"),
+                        visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        trailingIcon = { IconButton(onClick = { reveal = !reveal }) {
+                            Icon(if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (reveal) "Key লুকান" else "Key দেখুন")
+                        } }, supportingText = { Text("তিনটি সংযোগের তথ্য Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়।") })
+                }
+                if (role == ModelRole.Agent) SettingSwitch("এই মডেল ছবি বুঝতে পারে", "Google Gemini-তে চালু রাখুন। Text-only মডেলে বন্ধ করলে আলাদা vision model ব্যবহার হবে।",
+                    profile.supportsVision) { update(profile.copy(supportsVision = it)) }
+                if (role == ModelRole.Speech) {
+                    OutlinedTextField(draft.voice, { draft = draft.copy(voice = it) }, label = { Text("Voice name") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("voice-name"), supportingText = { Text(if (profile.provider == ApiProvider.Google) "যেমন Kore, Puck, Charon" else "যেমন alloy, coral অথবা সেবার সমর্থিত voice") })
+                    SettingSwitch("API কণ্ঠ না পেলে ফোনের TTS", "সংযোগে সমস্যা হলে ফোনের voice pack দিয়ে শোনানোর চেষ্টা করবে।", draft.deviceVoiceFallback) {
+                        draft = draft.copy(deviceVoiceFallback = it)
+                    }
+                }
+            }
+
+            HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             Text("কথা বলার ভাষা", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilterChip(language == "bn-BD", { language = "bn-BD" }, label = { Text("বাংলা") })
-                FilterChip(language == "en-US", { language = "en-US" }, label = { Text("English") })
+                FilterChip(draft.language == "bn-BD", { draft = draft.copy(language = "bn-BD") }, label = { Text("বাংলা") })
+                FilterChip(draft.language == "en-US", { draft = draft.copy(language = "en-US") }, label = { Text("English") })
             }
-            Row {
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("ফোনে ভয়েস চিনতে অগ্রাধিকার", fontWeight = FontWeight.Medium)
-                    Text("Android 12+ এ ভাষা প্যাক থাকলে on-device recognition। অন্য ক্ষেত্রে ফোনের speech service ব্যবহৃত হবে; সেটি অডিও সার্ভারে পাঠাতে পারে।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
-                }
-                Switch(onDevice, { onDevice = it })
-            }
-            Text("ফোনে বাংলা Text-to-speech voice থাকলে উত্তর শোনা যাবে। না থাকলে উত্তর স্ক্রিনে থাকবে।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+            SettingSwitch("ফোনে ভয়েস চিনতে অগ্রাধিকার", "Android 12+ ও ভাষা প্যাক থাকলে on-device recognition। অন্য ক্ষেত্রে ফোনের speech service ব্যবহৃত হবে; সেটি অডিও সার্ভারে পাঠাতে পারে।",
+                draft.preferOnDevice) { draft = draft.copy(preferOnDevice = it) }
+            Text("সেশন চালুর পর অন্য অ্যাপে গেলেও ভাসমান আইকন ও notification থাকবে। আইকন সরানো, নতুন নির্দেশ শোনা, বিরতি ও থামানো যাবে।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
-                error = AppSettings.endpointError(endpoint)
-                if (error == null && model.isBlank()) error = "Model ID দিন।"
-                if (error == null) error = onSave(settings.copy(endpoint = endpoint, model = model, apiKey = apiKey, language = language, preferOnDevice = onDevice))
-            }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) { Text("সেভ করুন", modifier = Modifier.padding(vertical = 6.dp)) }
+                val invalid = ModelRole.entries.firstOrNull { draft.connection(it).formatError() != null }
+                if (invalid != null) { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
+                else error = onSave(draft)
+            }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
+                Text("সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(detail, color = Slate, fontSize = 13.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+        Switch(checked, onChange)
     }
 }

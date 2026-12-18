@@ -1,63 +1,63 @@
 # Hand Free
 
-Android-এর জন্য ভয়েস দিয়ে চালানো AI এজেন্ট। আপনি কাজ বলবেন; এজেন্ট স্ক্রিন পড়ে অ্যাপ খুলবে, ট্যাপ করবে, লিখবে, স্ক্রল করবে এবং ফল দেখে পরের ধাপ ঠিক করবে। এটি Kotlin ও Jetpack Compose দিয়ে তৈরি native Android app। Java-র Android API-গুলোও সরাসরি ব্যবহার করে; Flutter বা WebView-এর ওপর নির্ভর করে না।
+Android-এর জন্য ভয়েস দিয়ে চালানো AI এজেন্ট। আপনি কাজ বলবেন; এজেন্ট অ্যাপ খুলবে, স্ক্রিন পড়বে, প্রয়োজনে ছবি দেখবে, ট্যাপ/স্ক্রল করবে এবং ফল দেখে পরের ধাপ ঠিক করবে। Kotlin, Jetpack Compose ও native Android Accessibility API দিয়ে তৈরি।
 
-## প্রথম সংস্করণে যা আছে
+## তিন ধরনের মডেল
 
-- বাংলা বা ইংরেজি ভয়েস নির্দেশ; সমর্থিত voice pack থাকলে কথায় উত্তর।
-- নিজের OpenAI-compatible API base URL, API key ও tool-calling model ব্যবহার।
-- Accessibility দিয়ে দৃশ্যমান UI পড়া, অ্যাপ খোলা, ট্যাপ/লং প্রেস, লেখা বসানো, স্ক্রল/সোয়াইপ, ব্যাক, হোম, রিসেন্টস ও নোটিফিকেশন।
-- প্রতিটি কাজের পর নতুন observation; স্ক্রিন বদলে গেলে পুরোনো node-এ কাজ প্রত্যাখ্যান।
-- পাঠানো, কল, কেনা বা মোছার মতো কাজের আগে model flag এবং বাটনের label অনুযায়ী ভয়েস/বাটনে confirmation।
-- অন্য অ্যাপের ওপর “থামান” কন্ট্রোল এবং foreground notification।
-- API key Android Keystore-এর AES-GCM key দিয়ে এনক্রিপ্ট করা; Android backup বন্ধ। নির্দেশ ও ধাপ কেবল সেশনের মেমরিতে থাকে।
+| সংযোগ | দায়িত্ব | API |
+|---|---|---|
+| কাজ ও উত্তর | কথোপকথন, পরিকল্পনা ও ফোনে কাজের সিদ্ধান্ত | Google Gemini native অথবা OpenAI-compatible chat completions + function calling |
+| ভিশন | মূল মডেলের প্রশ্ন অনুযায়ী screenshot বর্ণনা, লেখা পড়া ও বাটন খোঁজা | Google Gemini native অথবা image input সমর্থিত OpenAI-compatible chat completions |
+| কণ্ঠ | মূল মডেলের লেখা উত্তরকে অডিওতে রূপ দেওয়া | Google Gemini speech generation অথবা OpenAI-compatible `/audio/speech` |
 
-উদাহরণ: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”, “Settings খুলে Wi-Fi পেজে যাও”, “নিচে স্ক্রল করো”, “হোমে ফিরে যাও”। কার্যকারিতা model, অ্যাপের UI এবং ফোনের Accessibility সমর্থনের ওপর নির্ভর করে।
+নতুন ইনস্টলে তিনটি সংযোগই Google। কাজ ও ভিশনের default `gemini-3.8-flash`; কণ্ঠের default `gemini-3.8-flash-tts`, voice `Kore`। Model ID সম্পাদনা করা যাবে। প্রতিটি ভূমিকায় আলাদা provider, base URL, model ও key রাখা যায়। একই provider ও একই base URL হলে মূল মডেলের key reuse করা যায়; ভিন্ন URL-এ key reuse প্রত্যাখ্যান করা হয়। মডেল ও endpoint-এর বাস্তব সমর্থন আপনার সেবার ওপর নির্ভর করে।
 
-## APK ও বিল্ড
+**উত্তরের বক্তব্য মূল মডেল তৈরি করে। TTS মডেল সেই বক্তব্য শোনায়।** ভয়েস ইনপুট চিনতে Android-এর speech recognition ব্যবহার করা হয়; সেটি এই তিনটি output/model সংযোগ থেকে আলাদা।
 
-এই workspace-এ কোড, টেস্ট বা Android build চালানো হয় না। সব executable validation **GitHub Actions**-এ চলে।
+ভিশনের **স্বয়ংক্রিয়** পদ্ধতিতে মূল মডেলের “ছবি বুঝতে পারে” সেটিং চালু থাকলে সেটিই screenshot পায়। সেটিং বন্ধ থাকলে সহায়ক vision মডেল ছবিটি দেখে মূল মডেলের নির্দিষ্ট প্রশ্নের উত্তর দেয়; মূল মডেল শুধু বর্ণনা পায়। **আলাদা মডেল** বেছে নিলে সব visual প্রশ্ন সহায়ক মডেলে যায়। **বন্ধ** রাখলে Accessibility tree দিয়েই কাজ করে। Google ডিফল্টে নিজের vision ব্যবহার করে, তাই আলাদা vision key প্রয়োজন হয় না।
 
-[Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) প্রতিটি `main` push ও pull request-এ unit tests, Android lint এবং debug APK ও instrumentation-test compilation চালায়। সফল run-এর **Artifacts** থেকে `hand-free-v0.1.0-debug.apk` নামান। এটি ইনস্টলযোগ্য debug build; production release signing এখনও সেটআপ করা হয়নি।
+## অন্য অ্যাপে কাজ ও কথা বলা
 
-Workflow-এর **Run workflow → phone_tests** চালু করলে Android 15 emulator-এ home ও settings UI test চলে এবং screenshots পাওয়া যায়। একটি disposable emulator-এ Accessibility চালু করে Android Settings-এর UI পড়া, বদলে যাওয়া স্ক্রিনে ট্যাপ আটকে দেওয়া এবং হোমে ফেরা পরীক্ষা করা হয়। ফোনের আসল মাইক্রোফোন, speech service এবং তৃতীয় পক্ষের অ্যাপে সম্পূর্ণ agent loop বাস্তব ডিভাইসে যাচাই করতে হবে। CI কখনো আসল AI key ব্যবহার করে না।
+- বাংলা বা ইংরেজিতে বলুন; মূল মডেল উত্তর ও কাজের ধাপ ঠিক করবে।
+- অ্যাপ খোলা, ট্যাপ/লং প্রেস, লেখা বসানো, স্ক্রল/সোয়াইপ, ব্যাক, হোম, রিসেন্টস ও নোটিফিকেশন সমর্থিত।
+- একবারে একটি action; পরের সিদ্ধান্তের আগে নতুন observation। UI tree বদলে গেলে পুরোনো target-এ কাজ প্রত্যাখ্যান করা হয়।
+- `inspect_screen` tool দিয়ে মূল মডেল চাইতে পারে: “এই ছবিতে কী আছে?”, “সার্চ বাটন কোথায়?”। ছবি আগেভাগে বা প্রতিটি ধাপে স্বয়ংক্রিয়ভাবে upload হয় না।
+- ছবিতে দেখা কিন্তু UI tree-তে না থাকা target-এর জন্য normalized coordinate tap আছে; এর আগে fresh visual inspection ও ব্যবহারকারীর confirmation লাগে।
+- পাঠানো, কল, কেনা বা মোছার মতো কাজে model flag ও UI label অনুযায়ী confirmation চাওয়া হয়।
 
-## ফোনে ব্যবহার
+সেশন শুরু করার পর অন্য অ্যাপে গেলেও microphone foreground service চলে। **ভাসমান আইকন টেনে সরানো যায়**; চাপলে বর্তমান অবস্থা, বলা উত্তর, আবার শুনুন, বিরতি, confirmation ও থামানোর কন্ট্রোল খোলে। **আবার শুনুন** চলমান AI request/কাজ/উত্তর থামিয়ে নতুন নির্দেশ শোনে। Notification-এও আবার শোনা, বিরতি ও থামানোর ব্যবস্থা আছে।
 
-1. Android 8.0+ ফোনে APK ইনস্টল করুন।
-2. Settings-এ HTTPS API base URL, tool-calling model ID ও নিজের API key দিন। Default base URL `https://api.openai.com/v1`; শেষে `/chat/completions` দেবেন না।
-3. সম্মতির বিবরণ পড়ে ফোনের **Settings → Accessibility → Hand Free** চালু করুন। Sideload করা অ্যাপে Android যদি restricted settings দেখায়, App info থেকে ব্যবহারকারীকেই সেই অনুমতি দিতে হবে।
-4. মাইক্রোফোনের অনুমতি দিন। Notification-এর অনুমতি দিলে সেশন থামানোর নোটিফিকেশন দেখা যাবে।
-5. অ্যাপ সামনে রেখে **কথা শুরু করুন** চাপুন। **শুনছি** দেখালে নির্দেশ বলুন। কাজ শেষে এজেন্ট আবার শুনবে।
-6. Confirmation চাইলে **হ্যাঁ** বা **না** বলুন। শোনার সময় **থামো**, **বন্ধ করো** বা **stop** বলে সেশন শেষ করা যায়। কাজ চলাকালে ভাসমান **থামান** কন্ট্রোল বা notification ব্যবহার করুন।
+কিছুক্ষণ নীরব থাকলে recognition বিরতিতে যায়; সেশন ও আইকন থাকে। আইকন থেকে আবার চালানো যায়। নির্দিষ্ট ১৫ মিনিটের session cutoff নেই। প্রতিটি নির্দেশে ২৪টি ধাপ/তিন মিনিটের সীমা আছে। অ্যাপের activity বন্ধ করলেও সেশন চালু থাকতে পারে; force-stop, Android-এর active-app stop বা OEM battery management সেশন বন্ধ করতে পারে। অ্যাপ বন্ধ অবস্থা বা reboot থেকে নিজে microphone চালু করে না।
 
-Android 12+ এ সমর্থিত on-device speech engine ও নির্বাচিত ভাষার প্যাক থাকলে স্থানীয় recognition ব্যবহার করা হয়। না থাকলে Android-এর default speech service ব্যবহৃত হয়, যা অডিও তার সার্ভারে পাঠাতে পারে। On-device engine-এ বাংলা প্যাক না থাকলে অ্যাপের Settings থেকে local recognition preference বন্ধ করুন অথবা প্যাক নামান। বাংলা Text-to-speech voice না থাকলে উত্তর স্ক্রিনে পড়া যাবে।
+## APK ও যাচাই
 
-## কীভাবে কাজ করে
+এই editing workspace-এ project code, test, Gradle বা emulator চালানো হয় না। সব executable validation **GitHub Actions**-এ হয়; এই নিয়ম [AGENTS.md](AGENTS.md)-এও আছে।
 
-```mermaid
-flowchart LR
-    Voice[ভয়েস নির্দেশ] --> Speech[Android speech recognition]
-    Speech --> Agent[Agent loop]
-    Screen[Accessibility UI tree] --> Agent
-    Agent --> AI[আপনার AI provider]
-    AI --> Tool[একটি structured action]
-    Tool --> Decision{Confirmation প্রয়োজন?}
-    Decision -->|হ্যাঁ| User[ভয়েসে হ্যাঁ / না]
-    Decision -->|না| Android[Android action]
-    User -->|হ্যাঁ| Android
-    Android --> Screen
-    AI --> Answer[কথায় উত্তর]
-```
+[Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। এটি v0.2.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
 
-`agent/`-এ Android থেকে আলাদা tool protocol, validation, confirmation policy ও সীমাবদ্ধ observe/act loop আছে। `accessibility/` স্ক্রিন পড়ে এবং Android action চালায়। `voice/` speech recognition ও TTS সামলায়। `session/` foreground service, cancellation ও দৃশ্যমান state রাখে। `ui/`-এ native Compose interface।
+**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, image routing ও speech audio format-এর unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না।
 
-ব্যবহারকারী সেশন শুরু করার পর নির্দেশ, দৃশ্যমান স্ক্রিনের লেখা ও খোলা যায় এমন অ্যাপের নাম নির্বাচিত AI provider-এ যায়। Password হিসেবে Android-এ চিহ্নিত ফিল্ডের লেখা বাদ যায়; অন্য দৃশ্যমান লেখা ব্যক্তিগত হতে পারে। Hand Free-র নিজের settings screen-এর বিষয়বস্তু observation-এ বাদ দেওয়া হয়। নিজস্ব backend, analytics বা audio recording storage নেই।
+## ফোনে শুরু করুন
 
-## বর্তমান সীমা
+1. Android 8.0+ ফোনে APK ইনস্টল করুন। **Screenshot vision-এর জন্য Android 11+** লাগবে; পুরোনো ফোনে UI tree দিয়ে কাজ করা যাবে।
+2. **মডেল ও কণ্ঠ → কাজ ও উত্তর** অংশে Google AI Studio key দিন। Google base URL `https://generativelanguage.googleapis.com/v1beta`।
+3. Google-এর default vision ও কণ্ঠ একই key ব্যবহার করবে। চাইলে সংশ্লিষ্ট ট্যাবে আলাদা API দিন। OpenAI-compatible বেছে নিলে base URL, model ও key দিন; শেষে `/chat/completions` বা `/audio/speech` দেবেন না।
+4. সম্মতির বিবরণ পড়ে ফোনের **Settings → Accessibility → Hand Free** চালু করুন। Android restricted settings দেখালে App info থেকে ব্যবহারকারীকেই অনুমতি দিতে হবে।
+5. মাইক্রোফোন ও notification-এর অনুমতি দিন। অ্যাপ সামনে রেখে **কথা শুরু করুন** চাপুন। **শুনছি** দেখালে নির্দেশ বলুন।
+6. অন্য অ্যাপে যাওয়ার পর ভাসমান আইকন খুলে নিয়ন্ত্রণ করুন। শোনার সময় **হ্যাঁ/না**, **বিরতি**, **থামো** বা **stop** বলা যাবে। AI কাজ করা বা কথা বলার সময় **আবার শুনুন** চাপলে নতুন নির্দেশ শোনা শুরু হবে।
 
-এটি প্রথম কার্যকর prototype-এর implementation। Wake word, বন্ধ অ্যাপ থেকে সর্বক্ষণ শোনা, lock screen unlock এবং screenshot/vision control নেই। Canvas, game বা inaccessible UI-তে কাজ নাও হতে পারে। প্রতিটি নির্দেশে সর্বোচ্চ ২৪টি ধাপ/তিন মিনিট এবং প্রতিটি সেশনে সর্বোচ্চ ১৫ মিনিট; দীর্ঘ নীরবতায় সেশন শেষ হয়। কথা বলা ও শোনা পালাক্রমে হয়; AI কাজ করার সময় voice interruption এখনও নেই।
+উদাহরণ: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”, “Settings খুলে Wi-Fi পেজে যাও”, “এই ছবিতে কী লেখা আছে?”, “নিচে স্ক্রল করো”, “হোমে ফিরে যাও”।
 
-Confirmation policy model-এর sensitive flag এবং UI label-এর heuristic ব্যবহার করে; এটি প্রতিটি অ্যাপ বা ভাষায় সব গুরুত্বপূর্ণ কাজ শনাক্ত করার নিশ্চয়তা দেয় না। কোনো root, shell execution, password entry বা Android permission auto-grant tool নেই।
+Android 12+ এ সমর্থিত engine ও ভাষা প্যাক থাকলে on-device recognition অগ্রাধিকার পায়; অন্য ক্ষেত্রে ফোনের default speech service অডিও তার সার্ভারে পাঠাতে পারে। ভাষা প্যাক না থাকলে অ্যাপের local-recognition preference বন্ধ করা যাবে। Cloud TTS ব্যর্থ হলে Settings-এর পছন্দ অনুযায়ী ফোনের TTS ব্যবহারের চেষ্টা করে এবং জানায়। ফোনের voice pack-এ বাংলা না থাকলে local fallback শোনা নাও যেতে পারে।
 
-ডিজাইনের সিদ্ধান্ত [docs/design.md](docs/design.md)-এ আছে।
+## তথ্য ও সীমা
+
+নির্দেশ, UI-এর লেখা ও app list মূল মডেল পায়। Visual প্রশ্নে screenshot মূল বা আলাদা vision provider পায়; TTS provider শুধু বলা উত্তরের লেখা পায়। Android password হিসেবে চিহ্নিত ফিল্ডের লেখা বাদ দেওয়া হয়, screenshot-এ তার অংশ ঢেকে দেওয়া হয়। UI tree-এর বাইরে দৃশ্যমান ব্যক্তিগত তথ্য ছবিতে থাকতে পারে। Hand Free-র নিজের settings screen-এর ছবি ও UI text পাঠানো হয় না।
+
+তিনটি সংযোগের তথ্য Android Keystore-এর AES-GCM key দিয়ে এনক্রিপ্ট করা থাকে; backup ও device transfer থেকে বাদ। Transcript ও screenshot মেমরিতে রাখা হয়; synthesized audio playback-এর জন্য app cache-এ অস্থায়ী ফাইল হয় ও playback শেষে মুছে যায়। নিজস্ব backend বা analytics নেই।
+
+এটি প্রাথমিক agent implementation। Wake word, একই সঙ্গে বলা ও শোনা, lock-screen unlock বা সব অ্যাপে সফলতার নিশ্চয়তা নেই। ছবি বুঝতে পারলেও সব Canvas/game UI নির্ভুলভাবে নিয়ন্ত্রণ করা নাও যেতে পারে। Screen-change validation UI tree ও display dimensions-এর ভিত্তিতে হয়; একই tree-এর ভেতরে কেবল pixels বদলালে তা আলাদাভাবে ধরা নাও পড়তে পারে। Confirmation model flag ও label heuristic ব্যবহার করে, তাই সব গুরুত্বপূর্ণ কাজ বা ভাষা শনাক্ত করার নিশ্চয়তা দেয় না।
+
+ফোনের আসল microphone, নির্বাচিত Google/OpenAI key দিয়ে live model/vision/TTS এবং দীর্ঘ background session বাস্তব ডিভাইসে যাচাই করতে হবে। Android 8–10-এ screenshot vision নেই। Root, shell execution, password entry বা Android permission auto-grant tool নেই।
+
+ইন্টারফেসের সিদ্ধান্ত [docs/design.md](docs/design.md)-এ আছে।

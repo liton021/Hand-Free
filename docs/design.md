@@ -23,3 +23,9 @@ Hand Free                        Settings
 ```
 
 The initial concept of a dark futuristic HUD was revised: a light control surface keeps Bengali readable outdoors and prevents decorative instrumentation from competing with actual device state. Avoid a chat composer, synthetic activity, repeated dashboard cards, and always-moving ornaments. The assistant operates through speech; the transcript explains actual work. Settings show only decisions the user needs: provider URL, key, model, language, and local speech preference.
+
+## Three roles and the assistant bubble
+
+Settings use a persistent three-part role selector: কাজ ও উত্তর, ভিশন, কণ্ঠ. Each role opens one focused form, retaining edits when switching. Google is the initial provider in all roles; an OpenAI-compatible option changes the endpoint/model defaults. Shared-key reuse is explicit and restricted to the same provider and URL. Vision routing is explained where it is chosen; TTS explains that it voices the main model's words.
+
+Outside the activity, one 56dp acoustic icon is the assistant's physical anchor. It can be dragged to avoid a target. Its state color matches listening/thinking (blue), speaking (iris), paused (slate), and confirmation (muted amber). Opening it reveals a short current caption and controls for listening again, pausing, confirming, and ending. No decorative animation runs on top of other apps. The original always-expanded stop panel was replaced by this compact icon so the phone's own UI remains readable. Confirmation expands it automatically. Hide it briefly during screenshot capture and gesture dispatch.

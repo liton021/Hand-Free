@@ -4,26 +4,20 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
+import android.os.Build
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import com.handfree.app.agent.ActionResult
 import com.handfree.app.agent.Bounds
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.DeviceController
 import com.handfree.app.agent.ScreenNode
 import com.handfree.app.agent.ScreenSnapshot
+import com.handfree.app.agent.ScreenImage
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.VoiceSessionService
 import kotlin.coroutines.resume
@@ -40,23 +34,16 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 @Suppress("DEPRECATION")
 class HandFreeAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var overlay: LinearLayout? = null
-    private var overlayStatus: TextView? = null
-    private var overlayApproval: LinearLayout? = null
+    private lateinit var overlay: FloatingAssistant
     private var apps: Map<String, String> = emptyMap()
 
     override fun onServiceConnected() {
         current = this
         connection.value = true
         refreshApps()
+        overlay = FloatingAssistant(this)
         scope.launch {
-            SessionStore.state.collect { state ->
-                if (state.active) {
-                    showOverlay()
-                    overlayStatus?.text = state.confirmation?.let { "এই কাজটি করব?\n$it" } ?: state.phase.label
-                    overlayApproval?.visibility = if (state.confirmation != null) View.VISIBLE else View.GONE
-                } else removeOverlay()
-            }
+            SessionStore.state.collect { state -> overlay.render(state) }
         }
     }
 
@@ -73,7 +60,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
             connection.value = false
         }
         stopService(Intent(this, VoiceSessionService::class.java))
-        removeOverlay()
+        if (::overlay.isInitialized) overlay.close()
         scope.cancel()
         super.onDestroy()
     }
@@ -130,8 +117,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 }
             }
             walk(root, emptyList())
+            val (width, height) = displaySize()
             return ScreenSnapshot(foreground, nodes, appList,
-                if (nodes.size >= 120) "Screen truncated to 120 nodes. Scroll to reveal other content." else "")
+                if (nodes.size >= 120) "Screen truncated to 120 nodes. Scroll to reveal other content." else "", width, height)
         } finally { root.recycle() }
     }
 
@@ -166,14 +154,22 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (fresh.token != observed.token) return ActionResult(false, "Screen changed. Re-observe and choose a new action; no action was performed.")
         val target = if (action.kind == "scroll" && action.nodeId == null) fresh.nodes.firstOrNull { it.scrollable }
             else fresh.nodes.firstOrNull { it.id == action.nodeId }
-        if (action.kind != "swipe" && target == null) return ActionResult(false, "Target is absent. Use an ID from the new observation.")
+        if (action.kind !in setOf("swipe", "tap_point") && target == null) return ActionResult(false, "Target is absent. Use an ID from the new observation.")
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
-        overlay?.visibility = View.INVISIBLE
+        overlay.setVisible(false)
         try {
-            if (action.kind == "swipe") {
-                val size = resources.displayMetrics
-                return result(gesture(action.startX!! * size.widthPixels, action.startY!! * size.heightPixels,
-                    action.endX!! * size.widthPixels, action.endY!! * size.heightPixels, 400))
+            if (action.kind == "swipe" || action.kind == "tap_point") {
+                val (width, height) = displaySize()
+                if (action.kind == "tap_point") {
+                    val x = action.x!! * width
+                    val y = action.y!! * height
+                    if (fresh.nodes.any { it.password && x >= it.bounds.left && x <= it.bounds.right && y >= it.bounds.top && y <= it.bounds.bottom }) {
+                        return ActionResult(false, "Password fields cannot be tapped by coordinates.")
+                    }
+                    return result(gesture(x, y, x, y, 70))
+                }
+                return result(gesture(action.startX!! * width, action.startY!! * height,
+                    action.endX!! * width, action.endY!! * height, 400))
             }
             val node = resolve(target!!.path) ?: return ActionResult(false, "Target disappeared. Re-observe.")
             try {
@@ -208,7 +204,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                     else -> ActionResult(false, "Unsupported action.")
                 }
             } finally { node.recycle() }
-        } finally { overlay?.visibility = View.VISIBLE }
+        } finally { overlay.setVisible(true) }
     }
 
     private fun resolve(path: List<Int>): AccessibilityNodeInfo? {
@@ -257,62 +253,17 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private fun result(success: Boolean) = ActionResult(success,
         if (success) "Android accepted the action. Verify its effect in the next observation." else "Android rejected the action. Choose another target or explain the limitation.")
 
-    private fun showOverlay() {
-        if (overlay != null) return
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.rgb(204, 217, 245))
-            }
-            elevation = dp(6).toFloat()
+    private fun displaySize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+            return bounds.width() to bounds.height()
         }
-        overlayStatus = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.rgb(23, 39, 70))
-            gravity = Gravity.CENTER
-            maxWidth = dp(150)
-            maxLines = 5
-        }.also(panel::addView)
-        overlayApproval = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-            listOf("হ্যাঁ" to true, "না" to false).forEach { (label, approved) ->
-                addView(Button(this@HandFreeAccessibilityService).apply {
-                    text = label
-                    minWidth = dp(48)
-                    minHeight = dp(48)
-                    setOnClickListener { SessionStore.resolveApproval(approved) }
-                })
-            }
-        }.also(panel::addView)
-        panel.addView(Button(this).apply {
-            text = "থামান"
-            contentDescription = "Hand Free সেশন থামান"
-            setTextColor(Color.rgb(50, 101, 219))
-            minHeight = dp(48)
-            setOnClickListener { stopService(Intent(this@HandFreeAccessibilityService, VoiceSessionService::class.java)) }
-        })
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = dp(8); y = dp(80) }
-        runCatching { getSystemService(WindowManager::class.java).addView(panel, params) }
-            .onSuccess { overlay = panel }
+        return resources.displayMetrics.let { it.widthPixels to it.heightPixels }
     }
 
-    private fun removeOverlay() {
-        overlay?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
-        overlay = null
-        overlayStatus = null
-        overlayApproval = null
-    }
-
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    suspend fun captureImage(observed: ScreenSnapshot): ScreenImage = ScreenshotCapture(this, ::capture) { visible ->
+        overlay.setVisible(visible)
+    }.capture(observed)
 
     companion object {
         private val connection = MutableStateFlow(false)
@@ -326,4 +277,5 @@ class AccessibilityDevice : DeviceController {
     private fun service() = HandFreeAccessibilityService.current ?: error("Accessibility সংযোগ বিচ্ছিন্ন হয়েছে। Settings থেকে আবার চালু করুন।")
     override suspend fun observe() = service().capture()
     override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = service().act(action, observed)
+    override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)
 }

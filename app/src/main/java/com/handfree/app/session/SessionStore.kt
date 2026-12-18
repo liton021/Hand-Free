@@ -1,14 +1,17 @@
 package com.handfree.app.session
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class SessionPhase(val label: String) {
     Idle("প্রস্তুত"), Listening("শুনছি"), Thinking("পরের ধাপ ভাবছি"), Acting("কাজ করছি"),
-    Speaking("উত্তর বলছি"), Confirming("আপনার অনুমতির অপেক্ষায়"), Error("সেশন থেমেছে"),
+    Speaking("উত্তর বলছি"), Confirming("আপনার অনুমতির অপেক্ষায়"), Paused("কথা বলতে আইকনে চাপুন"), Error("সেশন থেমেছে"),
 }
+
+enum class SessionControl { Listen, Pause }
 
 data class SessionEvent(val id: Int, val type: String, val text: String)
 
@@ -19,15 +22,23 @@ data class SessionState(
     val confirmation: String? = null,
     val error: String? = null,
     val events: List<SessionEvent> = emptyList(),
+    val utterance: String = "",
 )
 
 object SessionStore {
     private val mutable = MutableStateFlow(SessionState())
     val state = mutable.asStateFlow()
     private var pendingApproval: CompletableDeferred<Boolean>? = null
+    val controls = Channel<SessionControl>(Channel.CONFLATED)
 
-    fun begin() { mutable.value = SessionState(active = true, phase = SessionPhase.Listening) }
-    fun phase(phase: SessionPhase) { mutable.update { it.copy(phase = phase, partial = "") } }
+    fun begin() {
+        while (controls.tryReceive().isSuccess) { /* Drop controls from an ended session. */ }
+        mutable.value = SessionState(active = true, phase = SessionPhase.Listening)
+    }
+    fun phase(phase: SessionPhase) { mutable.update { it.copy(phase = phase, partial = "", utterance = "") } }
+    fun speaking(text: String) { mutable.update { it.copy(phase = SessionPhase.Speaking, partial = "", utterance = text.take(2000)) } }
+    fun requestListen() { if (mutable.value.active) controls.trySend(SessionControl.Listen) }
+    fun requestPause() { if (mutable.value.active) controls.trySend(SessionControl.Pause) }
     fun partial(text: String) { mutable.update { it.copy(partial = text.take(400)) } }
     fun event(type: String, text: String) {
         mutable.update { it.copy(events = (it.events + SessionEvent((it.events.lastOrNull()?.id ?: 0) + 1, type, text.take(2000))).takeLast(40)) }
@@ -36,7 +47,7 @@ object SessionStore {
     fun finish() {
         pendingApproval?.complete(false)
         pendingApproval = null
-        mutable.update { it.copy(active = false, confirmation = null, partial = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
+        mutable.update { it.copy(active = false, confirmation = null, partial = "", utterance = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
     }
     fun clear() { if (!mutable.value.active) mutable.value = SessionState() }
     fun requestApproval(message: String): CompletableDeferred<Boolean> {

@@ -7,8 +7,10 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -28,6 +30,17 @@ class AppSmokeTest {
         compose.onNodeWithText("API base URL").assertIsDisplayed()
         compose.onNodeWithText("Model ID").assertIsDisplayed()
         screenshot("settings")
+        compose.onNodeWithTag("role-Vision").performClick()
+        compose.onNodeWithText("স্ক্রিন বোঝার পদ্ধতি").assertIsDisplayed()
+        screenshot("vision-settings")
+        compose.onNodeWithTag("role-Speech").performClick()
+        compose.onNodeWithText("API দিয়ে কণ্ঠ").assertIsDisplayed()
+        compose.onNodeWithTag("model-id").performScrollTo().assertIsDisplayed()
+        screenshot("speech-settings")
+        compose.onNodeWithTag("provider-OpenAiCompatible").performScrollTo().performClick()
+        compose.onNodeWithText("gpt-4o-mini-tts").assertIsDisplayed()
+        compose.onNodeWithTag("voice-name").performScrollTo()
+        compose.onNodeWithText("alloy").assertIsDisplayed()
     }
 
     private fun screenshot(name: String) {

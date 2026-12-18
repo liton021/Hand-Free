@@ -82,6 +82,8 @@ fun HomeScreen(
     onStop: () -> Unit,
     onApprove: (Boolean) -> Unit,
     onClear: () -> Unit,
+    onListen: () -> Unit,
+    onPause: () -> Unit,
 ) {
     Scaffold(containerColor = Cloud, bottomBar = {
         Surface(color = Cloud, modifier = Modifier.navigationBarsPadding()) {
@@ -123,11 +125,20 @@ fun HomeScreen(
                     when {
                         session.confirmation != null -> "কাজটি নিশ্চিত করতে হ্যাঁ অথবা না বলুন।"
                         session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
+                        session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
+                        session.phase == SessionPhase.Speaking -> session.utterance
                         session.active -> "${session.phase.label}…"
                         else -> "যেমন: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”"
                     }
                 }, color = if (session.partial.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
                     modifier = Modifier.padding(bottom = 24.dp))
+            }
+
+            if (session.active) item {
+                Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onListen, modifier = Modifier.weight(1f)) { Text("আবার শুনুন") }
+                    TextButton(onClick = onPause, modifier = Modifier.weight(1f)) { Text("বিরতি") }
+                }
             }
 
             val error = session.error ?: uiError
@@ -154,7 +165,7 @@ fun HomeScreen(
                 Text("শুরু করার প্রস্তুতি", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 12.dp))
                 Surface(color = Color.White, shape = RoundedCornerShape(20.dp)) {
                     Column {
-                        SetupRow(Icons.Rounded.Tune, "AI সংযোগ", if (settings.configured) "তথ্য দেওয়া আছে" else "API key ও model দিন", settings.configured, onSettings)
+                        SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", if (settings.configured) "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে" else "কাজ, ভিশন ও কণ্ঠের API দিন", settings.configured, onSettings)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
                         SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি", if (accessibilityConnected) "Accessibility চালু আছে" else "Accessibility চালু করুন", accessibilityConnected, onAccessibility)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)

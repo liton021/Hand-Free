@@ -63,14 +63,16 @@ class MainActivity : ComponentActivity() {
                     onAccessibility = { withConsent("accessibility") },
                     onMicrophone = { requestMicrophone(false) },
                     onStart = ::start,
-                    onStop = { stopService(Intent(this, VoiceSessionService::class.java)) },
+                    onStop = { SessionStore.finish(); stopService(Intent(this, VoiceSessionService::class.java)) },
                     onApprove = SessionStore::resolveApproval,
                     onClear = SessionStore::clear,
+                    onListen = SessionStore::requestListen,
+                    onPause = SessionStore::requestPause,
                 )
                 if (consentAction != null) AlertDialog(
                     onDismissRequest = { consentAction = null },
                     title = { Text("ফোনে কাজ করার অনুমতি") },
-                    text = { Text("Hand Free আপনার বলা কাজ করতে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা, বাটন ও তাদের অবস্থান পড়বে এবং ট্যাপ, লেখা বসানো ও স্ক্রল করবে।\n\nসেশন চলাকালে আপনার নির্দেশ, স্ক্রিনের লেখা ও খোলা যায় এমন অ্যাপের নাম নির্বাচিত AI সেবায় পাঠানো হবে। Password হিসেবে চিহ্নিত ফিল্ডের লেখা পাঠানো হয় না।\n\nসেশন আপনি শুরু করবেন। স্ক্রিনের থামান বাটন বা নোটিফিকেশন দিয়ে শেষ করতে পারবেন।") },
+                    text = { Text("Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে এবং ট্যাপ, লেখা বসানো ও স্ক্রল করবে।\n\nআপনার নির্দেশ, UI-এর লেখা ও অ্যাপের নাম মূল মডেলের সেবায় যাবে। দেখতে চাইলে screenshot মূল বা আলাদা vision সেবায় যাবে। Password হিসেবে চিহ্নিত ফিল্ডের লেখা ও ছবির অংশ ঢেকে দেওয়া হয়; বাকি দৃশ্যমান তথ্য ছবিতে থাকতে পারে। লেখা উত্তর নির্বাচিত TTS সেবায় যাবে।\n\nসেশন চালু রেখে অন্য অ্যাপে কাজ করা যাবে। ভাসমান আইকন বা notification থেকে বিরতি ও থামানো যাবে।") },
                     confirmButton = { TextButton(onClick = {
                         val action = consentAction
                         runCatching {
@@ -108,7 +110,7 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         uiError = null
         when {
-            !settings.configured -> { uiError = "আগে AI সেবার API key ও model দিন।"; editing = true }
+            !settings.configured -> { uiError = settings.configurationError(); editing = true }
             !settings.disclosureAccepted -> withConsent("start")
             !HandFreeAccessibilityService.connected.value -> openAccessibility()
             else -> requestMicrophone(true)

@@ -27,7 +27,19 @@ class HttpAgentModelTest {
         assertEquals("Bearer test-only-key", request.getHeader("Authorization"))
         val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
         assertEquals("false", body["parallel_tool_calls"]!!.jsonPrimitive.content)
-        assertEquals("perform_action", body["tools"]!!.jsonArray.single().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("perform_action", body["tools"]!!.jsonArray.first().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("inspect_screen", body["tools"]!!.jsonArray.last().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `vision inputs use image_url content without leaking internal fields`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"a search button"}}]}"""))
+        val model = HttpAgentModel(server.url("/v1").toString(), "vision-model", "vision-test-key", toolsEnabled = false)
+        model.next(listOf(ChatMessage("user", "What is here?", image = ScreenImage("ZmFrZQ==", width = 20, height = 30))))
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val content = body["messages"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray
+        assertEquals("data:image/png;base64,ZmFrZQ==", content.last().jsonObject["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content)
+        assertFalse(body.containsKey("tools"))
+        assertFalse(body.toString().contains("providerParts"))
     }
 
     @Test fun `provider error bodies and keys are never echoed to the user`() = runBlocking {

@@ -10,18 +10,54 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
-data class AppSettings(
-    val endpoint: String = "https://api.openai.com/v1",
-    val model: String = "gpt-4.1-mini",
+@Serializable
+enum class ApiProvider(val label: String) { Google("Google Gemini"), OpenAiCompatible("OpenAI-compatible") }
+
+enum class ModelRole(val label: String) { Agent("কাজ ও উত্তর"), Vision("ভিশন"), Speech("কণ্ঠ") }
+
+@Serializable
+enum class VisionMode { Automatic, Separate, Off }
+
+@Serializable
+enum class SpeechMode { Cloud, Device }
+
+@Serializable
+data class ModelConnection(
+    val provider: ApiProvider = ApiProvider.Google,
+    val endpoint: String = GOOGLE_ENDPOINT,
+    val model: String = "gemini-3.8-flash",
     val apiKey: String = "",
-    val language: String = "bn-BD",
-    val preferOnDevice: Boolean = true,
-    val disclosureAccepted: Boolean = false,
+    val useAgentKey: Boolean = false,
+    val supportsVision: Boolean = true,
 ) {
-    val configured: Boolean get() = apiKey.isNotBlank() && model.isNotBlank() && endpointError(endpoint) == null
+    fun formatError(): String? = endpointError(endpoint) ?: when {
+        model.isBlank() -> "Model ID দিন।"
+        model.any { it.isISOControl() } -> "Model ID-তে control character দেওয়া যাবে না।"
+        provider == ApiProvider.Google && !Regex("[a-zA-Z0-9_.-]+").matches(model.trim().removePrefix("models/")) -> "Google-এর সঠিক model ID দিন।"
+        apiKey.any { it == '\n' || it == '\r' } -> "সঠিক API key দিন।"
+        else -> null
+    }
 
     companion object {
+        const val GOOGLE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
+        const val OPENAI_ENDPOINT = "https://api.openai.com/v1"
+
+        fun defaults(role: ModelRole, provider: ApiProvider = ApiProvider.Google) = ModelConnection(
+            provider = provider,
+            endpoint = if (provider == ApiProvider.Google) GOOGLE_ENDPOINT else OPENAI_ENDPOINT,
+            model = when {
+                provider == ApiProvider.Google && role == ModelRole.Speech -> "gemini-3.8-flash-tts"
+                provider == ApiProvider.Google -> "gemini-3.8-flash"
+                role == ModelRole.Speech -> "gpt-4o-mini-tts"
+                else -> "gpt-4.1-mini"
+            },
+            useAgentKey = role != ModelRole.Agent,
+        )
+
         fun endpointError(value: String): String? = runCatching {
             val uri = URI(value.trim())
             if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || uri.fragment != null || uri.query != null) {
@@ -31,29 +67,90 @@ data class AppSettings(
     }
 }
 
+@Serializable
+data class AppSettings(
+    val agent: ModelConnection = ModelConnection.defaults(ModelRole.Agent),
+    val vision: ModelConnection = ModelConnection.defaults(ModelRole.Vision),
+    val speech: ModelConnection = ModelConnection.defaults(ModelRole.Speech),
+    val visionMode: VisionMode = VisionMode.Automatic,
+    val speechMode: SpeechMode = SpeechMode.Cloud,
+    val voice: String = "Kore",
+    val deviceVoiceFallback: Boolean = true,
+    val language: String = "bn-BD",
+    val preferOnDevice: Boolean = true,
+    val disclosureAccepted: Boolean = false,
+) {
+    val configured: Boolean get() = configurationError() == null
+    val usesVisionHelper: Boolean get() = visionMode == VisionMode.Separate || (visionMode == VisionMode.Automatic && !agent.supportsVision)
+
+    fun connection(role: ModelRole) = when (role) {
+        ModelRole.Agent -> agent
+        ModelRole.Vision -> vision
+        ModelRole.Speech -> speech
+    }
+
+    fun withConnection(role: ModelRole, connection: ModelConnection) = when (role) {
+        ModelRole.Agent -> copy(agent = connection.copy(useAgentKey = false))
+        ModelRole.Vision -> copy(vision = connection)
+        ModelRole.Speech -> copy(speech = connection)
+    }
+
+    fun canShareAgentKey(connection: ModelConnection): Boolean = connection.provider == agent.provider &&
+        connection.endpoint.trim().trimEnd('/') == agent.endpoint.trim().trimEnd('/')
+
+    fun resolved(role: ModelRole): ModelConnection {
+        val profile = connection(role)
+        if (!profile.useAgentKey || role == ModelRole.Agent) return profile
+        require(canShareAgentKey(profile)) { "ভিন্ন সেবা বা URL-এর জন্য আলাদা API key দিন।" }
+        return profile.copy(apiKey = agent.apiKey)
+    }
+
+    fun configurationError(): String? {
+        for (role in ModelRole.entries) {
+            if (role == ModelRole.Vision && !usesVisionHelper) continue
+            if (role == ModelRole.Speech && speechMode == SpeechMode.Device) continue
+            val connection = connection(role)
+            connection.formatError()?.let { return "${role.label}: $it" }
+            if (role != ModelRole.Agent && connection.useAgentKey && !canShareAgentKey(connection)) return "${role.label}: ভিন্ন সেবা বা URL-এর জন্য আলাদা API key দিন।"
+            if (resolved(role).apiKey.isBlank()) return "${role.label}: API key দিন।"
+        }
+        if (speechMode == SpeechMode.Cloud && voice.isBlank()) return "কণ্ঠ: voice name দিন।"
+        return null
+    }
+}
+
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("hand_free_settings", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun load() = AppSettings(
-        endpoint = prefs.getString("endpoint", "https://api.openai.com/v1").orEmpty(),
-        model = prefs.getString("model", "gpt-4.1-mini").orEmpty(),
-        apiKey = runCatching { decrypt(prefs.getString("api_key", "").orEmpty()) }.getOrDefault(""),
-        language = prefs.getString("language", "bn-BD").orEmpty(),
-        preferOnDevice = prefs.getBoolean("on_device", true),
-        disclosureAccepted = prefs.getBoolean("disclosure", false),
-    )
+    fun load(): AppSettings {
+        val saved = prefs.getString("configuration_v2", null)
+        if (saved != null) return runCatching { json.decodeFromString<AppSettings>(decrypt(saved)) }.getOrDefault(AppSettings())
+        if (prefs.contains("endpoint")) {
+            // Preserve the first preview's provider configuration. New screenshot disclosure is required.
+            return AppSettings(
+                agent = ModelConnection.defaults(ModelRole.Agent, ApiProvider.OpenAiCompatible).copy(
+                    endpoint = prefs.getString("endpoint", ModelConnection.OPENAI_ENDPOINT).orEmpty(),
+                    model = prefs.getString("model", "gpt-4.1-mini").orEmpty(),
+                    apiKey = runCatching { decrypt(prefs.getString("api_key", "").orEmpty()) }.getOrDefault(""),
+                ),
+                speechMode = SpeechMode.Device,
+                language = prefs.getString("language", "bn-BD").orEmpty(),
+                preferOnDevice = prefs.getBoolean("on_device", true),
+            )
+        }
+        return AppSettings()
+    }
 
     fun save(settings: AppSettings) {
-        require(AppSettings.endpointError(settings.endpoint) == null)
-        val encrypted = if (settings.apiKey.isBlank()) "" else encrypt(settings.apiKey.trim())
-        check(prefs.edit()
-            .putString("endpoint", settings.endpoint.trim().trimEnd('/'))
-            .putString("model", settings.model.trim())
-            .putString("api_key", encrypted)
-            .putString("language", settings.language)
-            .putBoolean("on_device", settings.preferOnDevice)
-            .putBoolean("disclosure", settings.disclosureAccepted)
-            .commit()) { "সেটিংস সেভ করা যায়নি।" }
+        ModelRole.entries.forEach { require(settings.connection(it).formatError() == null) }
+        val cleaned = ModelRole.entries.fold(settings) { current, role ->
+            val connection = current.connection(role)
+            current.withConnection(role, connection.copy(endpoint = connection.endpoint.trim().trimEnd('/'), model = connection.model.trim().removePrefix("models/"), apiKey = connection.apiKey.trim()))
+        }
+        val encrypted = encrypt(json.encodeToString(cleaned))
+        check(prefs.edit().putString("configuration_v2", encrypted)
+            .remove("endpoint").remove("model").remove("api_key").remove("disclosure").commit()) { "সেটিংস সেভ করা যায়নি।" }
     }
 
     private fun secretKey(): SecretKey {
@@ -63,8 +160,7 @@ class SettingsStore(context: Context) {
             init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build())
+                .setRandomizedEncryptionRequired(true).build())
         }.generateKey()
     }
 

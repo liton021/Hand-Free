@@ -2,16 +2,23 @@ package com.handfree.app
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.content.Intent
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Base64
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.session.SessionStore
+import com.handfree.app.session.SessionPhase
+import com.handfree.app.session.SessionControl
 import java.util.concurrent.atomic.AtomicReference
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -74,6 +81,61 @@ class AccessibilitySmokeTest {
         waitFor("Home navigation did not leave Android Settings") {
             capture().packageName.let { it != "com.android.settings" && it != "unavailable" }
         }
+    }
+
+    @Test fun floatingAssistantWorksWhileAnotherAppIsInFront() {
+        instrumentation.runOnMainSync { SessionStore.speaking("আমি Settings-এর ওপর থেকেও কথা বলতে পারি।") }
+        waitFor("Floating assistant icon was not visible") { findOverlay("Hand Free ভাসমান আইকন", byDescription = true) }
+        assertTrue(findOverlay("Hand Free ভাসমান আইকন", byDescription = true, click = true))
+        waitFor("Floating panel did not open") { findOverlay("আবার শুনুন") }
+        assertTrue(findOverlay("বিরতি", click = true))
+        assertEquals(SessionControl.Pause, SessionStore.controls.tryReceive().getOrNull())
+        assertTrue(findOverlay("আবার শুনুন", click = true))
+        assertEquals(SessionControl.Listen, SessionStore.controls.tryReceive().getOrNull())
+        instrumentation.runOnMainSync { SessionStore.phase(SessionPhase.Paused) }
+        automation.takeScreenshot().let { bitmap ->
+            val directory = File("/sdcard/Download/hand-free-screenshots")
+            // Write through the test app's internal storage, then copy with the shell.
+            val image = File(context.cacheDir, "floating-assistant.png")
+            image.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            shell("mkdir -p ${directory.absolutePath}")
+            shell("cp ${image.absolutePath} ${directory.absolutePath}/floating-assistant.png")
+        }
+    }
+
+    @Test fun screenshotsMaskPasswordFieldsBeforeLeavingTheDevice() = runBlocking {
+        val testContext = instrumentation.context
+        testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("Test password field did not appear") { capture().nodes.any { it.password } }
+        val snapshot = capture()
+        assertFalse(snapshot.describe().contains("MASK_THIS_PASSWORD"))
+        val password = snapshot.nodes.first { it.password }
+        val image = withContext(Dispatchers.Main) { HandFreeAccessibilityService.current!!.captureImage(snapshot) }
+        val bytes = Base64.decode(image.base64, Base64.NO_WRAP)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        try {
+            val x = ((password.bounds.left + password.bounds.right) / 2f * bitmap.width / snapshot.width).toInt()
+            val y = ((password.bounds.top + password.bounds.bottom) / 2f * bitmap.height / snapshot.height).toInt()
+            assertEquals(Color.BLACK, bitmap.getPixel(x, y))
+        } finally { bitmap.recycle() }
+    }
+
+    private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {
+        fun walk(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+            val label = if (byDescription) node.contentDescription?.toString().orEmpty() else node.text?.toString().orEmpty()
+            if (label.startsWith(text)) return if (click) node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) else true
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try { if (walk(child)) return true } finally { @Suppress("DEPRECATION") child.recycle() }
+            }
+            return false
+        }
+        automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.forEach { window ->
+            val root = window.root ?: return@forEach
+            try { if (walk(root)) return true } finally { @Suppress("DEPRECATION") root.recycle() }
+        }
+        return false
     }
 
     private fun capture(): ScreenSnapshot {

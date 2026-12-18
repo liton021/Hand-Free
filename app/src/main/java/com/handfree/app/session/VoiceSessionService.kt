@@ -17,55 +17,41 @@ import com.handfree.app.MainActivity
 import com.handfree.app.R
 import com.handfree.app.accessibility.AccessibilityDevice
 import com.handfree.app.accessibility.HandFreeAccessibilityService
-import com.handfree.app.agent.AgentEngine
-import com.handfree.app.agent.AgentModel
-import com.handfree.app.agent.HttpAgentModel
-import com.handfree.app.agent.VoiceCommands
+import com.handfree.app.agent.*
+import com.handfree.app.data.ModelRole
 import com.handfree.app.data.SettingsStore
-import com.handfree.app.voice.SpeechInputException
-import com.handfree.app.voice.VoiceInput
-import com.handfree.app.voice.VoiceOutput
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import com.handfree.app.data.SpeechMode
+import com.handfree.app.voice.*
+import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 
 class VoiceSessionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session: Job? = null
     private var input: VoiceInput? = null
-    private var output: VoiceOutput? = null
+    private var output: SpeechOutput? = null
+    private var stopping = false
 
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW),
-        )
+            NotificationChannel(CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
-        if (session != null) return START_NOT_STICKY
+        when (intent?.action) {
+            STOP -> { stopSession(); return START_NOT_STICKY }
+            LISTEN -> if (session != null) { SessionStore.requestListen(); return START_NOT_STICKY }
+            PAUSE -> if (session != null) { SessionStore.requestPause(); return START_NOT_STICKY }
+        }
+        if (session != null || stopping) return START_NOT_STICKY
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             SessionStore.failure("সেশন চালুর আগে মাইক্রোফোনের অনুমতি দিন।")
             stopSelf()
             return START_NOT_STICKY
         }
         try {
-            ServiceCompat.startForeground(this, 1, notification(),
+            ServiceCompat.startForeground(this, 1, notification(SessionState()),
                 if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         } catch (_: RuntimeException) {
             SessionStore.failure("Hand Free অ্যাপ সামনে রেখে সেশন চালু করুন।")
@@ -73,16 +59,17 @@ class VoiceSessionService : Service() {
             return START_NOT_STICKY
         }
         SessionStore.begin()
+        scope.launch {
+            SessionStore.state.collect { state ->
+                if (state.active) runCatching { getSystemService(NotificationManager::class.java).notify(1, notification(state)) }
+            }
+        }
         session = scope.launch {
-            try {
-                withTimeout(15 * 60_000L) { runSession() }
-            } catch (_: TimeoutCancellationException) {
-                SessionStore.event("assistant", "১৫ মিনিট হয়েছে। নতুন সেশন চালু করতে আবার শুরু করুন।")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
+            try { runSession() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
                 val message = when (error) {
-                    is SpeechInputException, is com.handfree.app.agent.ProviderException, is IllegalStateException -> error.message.orEmpty()
+                    is SpeechInputException, is ProviderException, is IllegalStateException -> error.message.orEmpty()
                     else -> "সেশন চালানো যায়নি। সংযোগ ও ফোনের অনুমতি দেখে আবার শুরু করুন।"
                 }.ifBlank { "সেশন থেমেছে। আবার শুরু করুন।" }
                 SessionStore.failure(message)
@@ -97,21 +84,47 @@ class VoiceSessionService : Service() {
 
     private suspend fun runSession() {
         val settings = SettingsStore(this).load()
-        check(settings.configured && settings.disclosureAccepted) { "Settings থেকে AI সংযোগ ও সেশন ব্যবহারের সম্মতি দিন।" }
+        check(settings.configured && settings.disclosureAccepted) { settings.configurationError() ?: "সেশন ব্যবহারের সম্মতি দিন।" }
         check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
         input = VoiceInput(this, settings.language, settings.preferOnDevice)
-        output = VoiceOutput(this, settings.language)
-        val provider = HttpAgentModel(settings.endpoint, settings.model, settings.apiKey)
+        output = if (settings.speechMode == SpeechMode.Cloud) CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
+            else VoiceOutput(this, settings.language)
+        val device = AccessibilityDevice()
+        val provider = ModelFactory.create(settings.resolved(ModelRole.Agent))
         val model = AgentModel { messages -> SessionStore.phase(SessionPhase.Thinking); provider.next(messages) }
-        val engine = AgentEngine(model, AccessibilityDevice(), ::confirm, onStep = { description ->
+        val inspector = RoutedScreenInspector(settings, device)
+        val engine = AgentEngine(model, device, ::confirm, onStep = { description ->
             SessionStore.phase(SessionPhase.Acting)
             SessionStore.event("action", description)
+        }, inspector = ScreenInspector { question, screen ->
+            SessionStore.event("action", "স্ক্রিন দেখছি: $question")
+            inspector.inspect(question, screen)
         })
-        say("প্রস্তুত আছি। কী করতে হবে বলুন।")
+        // The microphone service stays visible across apps until the user ends it.
+        // Silence pauses recognition; the bubble can restart it without opening the activity.
+        var paused = false
         while (currentCoroutineContext().isActive) {
+            if (paused) {
+                SessionStore.phase(SessionPhase.Paused)
+                if (SessionStore.controls.receive() == SessionControl.Pause) continue
+                paused = false
+            }
+            when (runTurn(engine)) {
+                TurnResult.Stop -> return
+                TurnResult.Pause -> paused = true
+                TurnResult.Continue, TurnResult.Listen -> Unit
+            }
+        }
+    }
+
+    private enum class TurnResult { Continue, Pause, Stop, Listen }
+
+    private suspend fun runTurn(engine: AgentEngine): TurnResult = coroutineScope {
+        val turn = async {
             SessionStore.phase(SessionPhase.Listening)
-            val command = listen() ?: break
-            if (VoiceCommands.isStop(command)) break
+            val command = listen() ?: return@async TurnResult.Pause
+            if (VoiceCommands.isStop(command)) return@async TurnResult.Stop
+            if (VoiceCommands.isPause(command)) return@async TurnResult.Pause
             SessionStore.event("user", command)
             val answer = try { engine.run(command) }
             catch (_: TimeoutCancellationException) {
@@ -120,40 +133,45 @@ class VoiceSessionService : Service() {
             }
             SessionStore.event("assistant", answer)
             say(answer)
+            TurnResult.Continue
         }
+        try {
+            select {
+                turn.onAwait { it }
+                SessionStore.controls.onReceive { control ->
+                    if (control == SessionControl.Pause) TurnResult.Pause else TurnResult.Listen
+                }
+            }
+        } finally { withContext(NonCancellable) { turn.cancelAndJoin() } }
     }
 
-    private suspend fun listen(attempts: Int = 6): String? {
+    private suspend fun listen(attempts: Int = 3): String? {
         repeat(attempts) {
             try {
                 val text = withTimeoutOrNull(25_000) { input!!.listen(SessionStore::partial) }.orEmpty().trim()
                 if (text.isNotBlank()) return text
-            } catch (error: SpeechInputException) {
-                if (!error.retryable) throw error
-            }
+            } catch (error: SpeechInputException) { if (!error.retryable) throw error }
             delay(800)
         }
-        SessionStore.event("assistant", "কিছুক্ষণ কোনো নির্দেশ পাইনি। সেশন থামিয়েছি।")
         return null
     }
 
     private suspend fun say(text: String) {
-        SessionStore.phase(SessionPhase.Speaking)
+        SessionStore.speaking(text)
         output?.speak(text)
-        delay(450) // Do not recognize the tail of the app's own speech as a command.
+        delay(450)
     }
 
     private suspend fun confirm(description: String): Boolean = coroutineScope {
         val approval = SessionStore.requestApproval(description)
         try {
-            // Keep the confirmation visible while speaking it.
             output?.speak("এই কাজটি করব: $description। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।")
             delay(450)
             val spoken = async {
                 repeat(3) {
                     val text = listen(2) ?: return@async false
                     if (VoiceCommands.isStop(text)) {
-                        stopSelf()
+                        stopSession()
                         throw CancellationException("Voice session stopped by the user")
                     }
                     VoiceCommands.approval(text)?.let { return@async it }
@@ -162,29 +180,30 @@ class VoiceSessionService : Service() {
                 }
                 false
             }
-            try {
-                withTimeoutOrNull(60_000) {
-                    select<Boolean> {
-                        approval.onAwait { it }
-                        spoken.onAwait { it }
-                    }
-                } ?: false
-            } finally { spoken.cancel() }
+            try { withTimeoutOrNull(60_000) { select { approval.onAwait { it }; spoken.onAwait { it } } } ?: false }
+            finally { withContext(NonCancellable) { spoken.cancelAndJoin() } }
         } finally { SessionStore.clearApproval() }
     }
 
-    private fun notification(): android.app.Notification {
+    private fun stopSession() {
+        stopping = true
+        session?.cancel()
+        SessionStore.finish()
+        stopSelf()
+    }
+
+    private fun notification(state: SessionState): android.app.Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, Intent(this, VoiceSessionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        fun control(action: String, code: Int) = PendingIntent.getService(this, code,
+            Intent(this, VoiceSessionService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Hand Free চালু আছে")
-            .setContentText("ভয়েস নির্দেশ ও স্ক্রিন ব্যবহার করে কাজ করছে। থামাতে চাপুন।")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(R.drawable.ic_notification, "থামান", stop)
-            .build()
+            .setContentTitle("Hand Free · ${state.phase.label}")
+            .setContentText(state.utterance.ifBlank { state.partial }.ifBlank { "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))
+            .addAction(R.drawable.ic_notification, "বিরতি", control(PAUSE, 3))
+            .addAction(R.drawable.ic_notification, "থামান", control(STOP, 1)).build()
     }
 
     override fun onDestroy() {
@@ -201,5 +220,7 @@ class VoiceSessionService : Service() {
     companion object {
         private const val CHANNEL = "hand_free_voice"
         private const val STOP = "com.handfree.app.STOP_SESSION"
+        private const val LISTEN = "com.handfree.app.LISTEN"
+        private const val PAUSE = "com.handfree.app.PAUSE"
     }
 }

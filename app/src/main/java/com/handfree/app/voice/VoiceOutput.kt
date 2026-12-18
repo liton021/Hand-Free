@@ -8,12 +8,17 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
-class VoiceOutput(context: Context, private val language: String) {
+interface SpeechOutput {
+    suspend fun speak(text: String)
+    fun close()
+}
+
+class VoiceOutput(context: Context, private val language: String) : SpeechOutput {
     private val ready = CompletableDeferred<Boolean>()
     private var pending: CompletableDeferred<Unit>? = null
     private val engine = TextToSpeech(context) { status -> ready.complete(status == TextToSpeech.SUCCESS) }
 
-    suspend fun speak(text: String) {
+    override suspend fun speak(text: String) {
         if (withTimeoutOrNull(4000) { ready.await() } != true) return
         if (engine.setLanguage(Locale.forLanguageTag(language)) < TextToSpeech.LANG_AVAILABLE) return
         val completed = CompletableDeferred<Unit>()
@@ -35,5 +40,5 @@ class VoiceOutput(context: Context, private val language: String) {
         }
     }
 
-    fun close() { pending?.complete(Unit); engine.stop(); engine.shutdown() }
+    override fun close() { pending?.complete(Unit); engine.stop(); engine.shutdown() }
 }

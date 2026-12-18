@@ -34,13 +34,13 @@ jobs:
       - name: Prepare installable APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/hand-free-v0.1.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/hand-free-debug.apk
           cd dist
-          sha256sum hand-free-v0.1.0-debug.apk > SHA256SUMS.txt
+          sha256sum hand-free-debug.apk > SHA256SUMS.txt
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          path: dist/hand-free-v0.1.0-debug.apk
+          path: dist/hand-free-debug.apk
           archive: false
           if-no-files-found: error
       - name: Upload reports

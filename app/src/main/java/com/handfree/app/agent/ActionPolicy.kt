@@ -13,6 +13,7 @@ object ActionPolicy {
         val systemConsent = screen.packageName.contains("permissioncontroller") ||
             screen.packageName.contains("packageinstaller")
         if (systemConsent && action.kind !in setOf("back", "home", "wait")) return ActionDecision.Block
+        if (action.kind == "tap_point") return ActionDecision.Confirm
         if (action.sensitive) return ActionDecision.Confirm
         if (action.kind in setOf("tap", "long_press")) {
             // Text labels often delegate their click to a surrounding button or row.
@@ -33,6 +34,7 @@ object VoiceCommands {
     fun isStop(text: String) = normalize(text) in setOf(
         "stop", "stop now", "stop session", "cancel session", "থামো", "থামুন", "থামাও", "বন্ধ করো", "সেশন বন্ধ করো",
     )
+    fun isPause(text: String) = normalize(text) in setOf("pause", "pause session", "বিরতি", "একটু থামো", "অপেক্ষা করো")
     fun approval(text: String): Boolean? = when (normalize(text)) {
         "yes", "yes confirm", "confirm", "do it", "হ্যাঁ", "হ্যা", "হ্যাঁ করো", "করো", "নিশ্চিত", "নিশ্চিত করছি" -> true
         "no", "cancel", "don't", "না", "করো না", "বাতিল", "বাতিল করো" -> false
