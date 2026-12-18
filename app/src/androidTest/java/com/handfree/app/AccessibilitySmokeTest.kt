@@ -95,8 +95,8 @@ class AccessibilitySmokeTest {
         instrumentation.runOnMainSync { SessionStore.phase(SessionPhase.Paused) }
         automation.takeScreenshot().let { bitmap ->
             val directory = File("/sdcard/Download/hand-free-screenshots")
-            // Write through the test app's internal storage, then copy with the shell.
-            val image = File(context.cacheDir, "floating-assistant.png")
+            // Shared external app storage lets the emulator shell preserve the screenshot.
+            val image = File(context.getExternalFilesDir("screenshots")!!.apply { mkdirs() }, "floating-assistant.png")
             image.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
             shell("mkdir -p ${directory.absolutePath}")
