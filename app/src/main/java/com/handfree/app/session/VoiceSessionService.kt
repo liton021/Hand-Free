@@ -152,6 +152,10 @@ class VoiceSessionService : Service() {
             val spoken = async {
                 repeat(3) {
                     val text = listen(2) ?: return@async false
+                    if (VoiceCommands.isStop(text)) {
+                        stopSelf()
+                        throw CancellationException("Voice session stopped by the user")
+                    }
                     VoiceCommands.approval(text)?.let { return@async it }
                     output?.speak("হ্যাঁ অথবা না বলুন।")
                     delay(450)

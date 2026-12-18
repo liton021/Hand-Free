@@ -19,6 +19,14 @@ class ActionPolicyTest {
         }
     }
 
+    @Test fun `checks the clickable parent when a child label delegates the tap`() {
+        val screen = ScreenSnapshot("shop.app", listOf(
+            ScreenNode(1, "Buy", clickable = true, path = listOf(0)),
+            ScreenNode(2, "Continue", path = listOf(0, 0)),
+        ))
+        assertEquals(ActionDecision.Confirm, ActionPolicy.decide(DeviceAction("tap", "এগোব", 2), screen))
+    }
+
     @Test fun `unrelated sensitive text does not block navigation`() {
         val screen = ScreenSnapshot("chat.app", listOf(
             ScreenNode(1, "Search", path = listOf(0)), ScreenNode(2, "Send", path = listOf(1)),

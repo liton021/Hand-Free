@@ -15,8 +15,12 @@ object ActionPolicy {
         if (systemConsent && action.kind !in setOf("back", "home", "wait")) return ActionDecision.Block
         if (action.sensitive) return ActionDecision.Confirm
         if (action.kind in setOf("tap", "long_press")) {
+            // Text labels often delegate their click to a surrounding button or row.
+            val clickTarget = screen.nodes.filter {
+                node != null && it.clickable && it.path.size < node.path.size && node.path.take(it.path.size) == it.path
+            }.maxByOrNull { it.path.size }?.takeUnless { node?.clickable == true } ?: node
             val labels = screen.nodes.filter {
-                it.id == node?.id || (node != null && it.path.size > node.path.size && it.path.take(node.path.size) == node.path)
+                it.id == clickTarget?.id || (clickTarget != null && it.path.size > clickTarget.path.size && it.path.take(clickTarget.path.size) == clickTarget.path)
             }.joinToString(" ") { it.label + " " + it.viewId.substringAfterLast('/') }
             if (sensitive.containsMatchIn(labels.replace('_', ' '))) return ActionDecision.Confirm
         }

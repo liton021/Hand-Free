@@ -18,7 +18,7 @@ data class DeviceAction(
     val sensitive: Boolean = false,
 ) {
     fun validationError(): String? = when {
-        description.isBlank() -> "Describe the intended action."
+        description.isBlank() || description.length > 240 -> "Briefly describe the intended action (maximum 240 characters)."
         kind !in kinds -> "Unsupported action: $kind"
         kind in setOf("tap", "long_press", "type_text") && nodeId == null -> "A current node_id is required."
         nodeId != null && nodeId < 1 -> "Invalid node_id."

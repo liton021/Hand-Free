@@ -73,7 +73,11 @@ class MainActivity : ComponentActivity() {
                     text = { Text("Hand Free আপনার বলা কাজ করতে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা, বাটন ও তাদের অবস্থান পড়বে এবং ট্যাপ, লেখা বসানো ও স্ক্রল করবে।\n\nসেশন চলাকালে আপনার নির্দেশ, স্ক্রিনের লেখা ও খোলা যায় এমন অ্যাপের নাম নির্বাচিত AI সেবায় পাঠানো হবে। Password হিসেবে চিহ্নিত ফিল্ডের লেখা পাঠানো হয় না।\n\nসেশন আপনি শুরু করবেন। স্ক্রিনের থামান বাটন বা নোটিফিকেশন দিয়ে শেষ করতে পারবেন।") },
                     confirmButton = { TextButton(onClick = {
                         val action = consentAction
-                        runCatching { settings = settings.copy(disclosureAccepted = true); store.save(settings) }
+                        runCatching {
+                            val next = settings.copy(disclosureAccepted = true)
+                            store.save(next)
+                            settings = next
+                        }
                             .onSuccess { consentAction = null; if (action == "accessibility") openAccessibility() else start() }
                             .onFailure { uiError = "সম্মতি সেভ করা যায়নি। আবার চেষ্টা করুন।"; consentAction = null }
                     }) { Text("সম্মতি দিয়ে এগিয়ে যান") } },

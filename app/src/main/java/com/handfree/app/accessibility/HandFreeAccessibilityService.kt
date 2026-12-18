@@ -42,6 +42,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var overlay: LinearLayout? = null
     private var overlayStatus: TextView? = null
+    private var overlayApproval: LinearLayout? = null
     private var apps: Map<String, String> = emptyMap()
 
     override fun onServiceConnected() {
@@ -52,7 +53,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
             SessionStore.state.collect { state ->
                 if (state.active) {
                     showOverlay()
-                    overlayStatus?.text = state.phase.label
+                    overlayStatus?.text = state.confirmation?.let { "এই কাজটি করব?\n$it" } ?: state.phase.label
+                    overlayApproval?.visibility = if (state.confirmation != null) View.VISIBLE else View.GONE
                 } else removeOverlay()
             }
         }
@@ -272,6 +274,19 @@ class HandFreeAccessibilityService : AccessibilityService() {
             setTextColor(Color.rgb(23, 39, 70))
             gravity = Gravity.CENTER
             maxWidth = dp(150)
+            maxLines = 5
+        }.also(panel::addView)
+        overlayApproval = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            listOf("হ্যাঁ" to true, "না" to false).forEach { (label, approved) ->
+                addView(Button(this@HandFreeAccessibilityService).apply {
+                    text = label
+                    minWidth = dp(48)
+                    minHeight = dp(48)
+                    setOnClickListener { SessionStore.resolveApproval(approved) }
+                })
+            }
         }.also(panel::addView)
         panel.addView(Button(this).apply {
             text = "থামান"
@@ -294,6 +309,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         overlay?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
         overlay = null
         overlayStatus = null
+        overlayApproval = null
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
