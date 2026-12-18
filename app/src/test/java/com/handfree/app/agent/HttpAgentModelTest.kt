@@ -1,0 +1,51 @@
+package com.handfree.app.agent
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.Json
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+
+class HttpAgentModelTest {
+    private val server = MockWebServer()
+    @Before fun start() { server.start() }
+    @After fun stop() { server.shutdown() }
+    private fun model() = HttpAgentModel(server.url("/v1").toString(), "tool-model", "test-only-key")
+
+    @Test fun `sends the actual tool calling protocol and parses the response`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"perform_action","arguments":"{\"kind\":\"home\",\"description\":\"ফিরছি\"}"}}]}}]}"""))
+        val response = model().next(listOf(ChatMessage("user", "হোমে যাও")))
+        assertEquals("c1", response.toolCalls!!.single().id)
+        val request = server.takeRequest()
+        assertEquals("/v1/chat/completions", request.path)
+        assertEquals("Bearer test-only-key", request.getHeader("Authorization"))
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("false", body["parallel_tool_calls"]!!.jsonPrimitive.content)
+        assertEquals("perform_action", body["tools"]!!.jsonArray.single().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `provider error bodies and keys are never echoed to the user`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("secret provider detail: test-only-key"))
+        val error = runCatching { model().next(listOf(ChatMessage("user", "hello"))) }.exceptionOrNull()
+        assertTrue(error is ProviderException)
+        assertFalse(error!!.message!!.contains("test-only-key"))
+        assertFalse(error.message!!.contains("secret provider detail"))
+    }
+
+    @Test fun `redirects do not forward requests to another endpoint`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", server.url("/elsewhere")))
+        assertTrue(runCatching { model().next(listOf(ChatMessage("user", "hello"))) }.exceptionOrNull() is ProviderException)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `malformed provider response has an actionable error`() = runBlocking {
+        server.enqueue(MockResponse().setBody("{\"unexpected\":true}"))
+        assertTrue(runCatching { model().next(listOf(ChatMessage("user", "hello"))) }.exceptionOrNull() is ProviderException)
+    }
+}

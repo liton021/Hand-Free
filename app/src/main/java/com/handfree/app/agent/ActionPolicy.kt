@@ -1,0 +1,37 @@
+package com.handfree.app.agent
+
+enum class ActionDecision { Allow, Confirm, Block }
+
+object ActionPolicy {
+    private val sensitive = Regex(
+        "(?i)(\\b(send|pay|purchase|buy|delete|remove|uninstall|transfer|post|publish|call|order|subscribe|confirm payment)\\b|পাঠা|পাঠান|মুছ|ডিলিট|কিনুন|পেমেন্ট|কল করুন|প্রকাশ|ট্রান্সফার)",
+    )
+
+    fun decide(action: DeviceAction, screen: ScreenSnapshot): ActionDecision {
+        val node = screen.nodes.firstOrNull { it.id == action.nodeId }
+        if (node?.password == true) return ActionDecision.Block
+        val systemConsent = screen.packageName.contains("permissioncontroller") ||
+            screen.packageName.contains("packageinstaller")
+        if (systemConsent && action.kind !in setOf("back", "home", "wait")) return ActionDecision.Block
+        if (action.sensitive) return ActionDecision.Confirm
+        if (action.kind in setOf("tap", "long_press")) {
+            val labels = screen.nodes.filter {
+                it.id == node?.id || (node != null && it.path.size > node.path.size && it.path.take(node.path.size) == node.path)
+            }.joinToString(" ") { it.label + " " + it.viewId.substringAfterLast('/') }
+            if (sensitive.containsMatchIn(labels.replace('_', ' '))) return ActionDecision.Confirm
+        }
+        return ActionDecision.Allow
+    }
+}
+
+object VoiceCommands {
+    private fun normalize(text: String) = text.lowercase().trim().trim('.', '!', '?', '।', ' ', '၊')
+    fun isStop(text: String) = normalize(text) in setOf(
+        "stop", "stop now", "stop session", "cancel session", "থামো", "থামুন", "থামাও", "বন্ধ করো", "সেশন বন্ধ করো",
+    )
+    fun approval(text: String): Boolean? = when (normalize(text)) {
+        "yes", "yes confirm", "confirm", "do it", "হ্যাঁ", "হ্যা", "হ্যাঁ করো", "করো", "নিশ্চিত", "নিশ্চিত করছি" -> true
+        "no", "cancel", "don't", "না", "করো না", "বাতিল", "বাতিল করো" -> false
+        else -> if (isStop(text)) false else null
+    }
+}

@@ -1,0 +1,48 @@
+package com.handfree.app.session
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class SessionPhase(val label: String) {
+    Idle("প্রস্তুত"), Listening("শুনছি"), Thinking("পরের ধাপ ভাবছি"), Acting("কাজ করছি"),
+    Speaking("উত্তর বলছি"), Confirming("আপনার অনুমতির অপেক্ষায়"), Error("সেশন থেমেছে"),
+}
+
+data class SessionEvent(val id: Int, val type: String, val text: String)
+
+data class SessionState(
+    val active: Boolean = false,
+    val phase: SessionPhase = SessionPhase.Idle,
+    val partial: String = "",
+    val confirmation: String? = null,
+    val error: String? = null,
+    val events: List<SessionEvent> = emptyList(),
+)
+
+object SessionStore {
+    private val mutable = MutableStateFlow(SessionState())
+    val state = mutable.asStateFlow()
+    private var pendingApproval: CompletableDeferred<Boolean>? = null
+
+    fun begin() { mutable.value = SessionState(active = true, phase = SessionPhase.Listening) }
+    fun phase(phase: SessionPhase) { mutable.update { it.copy(phase = phase, partial = "") } }
+    fun partial(text: String) { mutable.update { it.copy(partial = text.take(400)) } }
+    fun event(type: String, text: String) {
+        mutable.update { it.copy(events = (it.events + SessionEvent((it.events.lastOrNull()?.id ?: 0) + 1, type, text.take(2000))).takeLast(40)) }
+    }
+    fun failure(message: String) { mutable.update { it.copy(phase = SessionPhase.Error, error = message) } }
+    fun finish() {
+        pendingApproval?.complete(false)
+        pendingApproval = null
+        mutable.update { it.copy(active = false, confirmation = null, partial = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
+    }
+    fun clear() { if (!mutable.value.active) mutable.value = SessionState() }
+    fun requestApproval(message: String): CompletableDeferred<Boolean> {
+        pendingApproval?.complete(false)
+        return CompletableDeferred<Boolean>().also { pendingApproval = it; mutable.update { state -> state.copy(phase = SessionPhase.Confirming, confirmation = message) } }
+    }
+    fun resolveApproval(approved: Boolean) { pendingApproval?.complete(approved) }
+    fun clearApproval() { pendingApproval = null; mutable.update { it.copy(confirmation = null) } }
+}

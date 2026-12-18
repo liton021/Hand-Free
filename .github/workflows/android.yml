@@ -1,0 +1,98 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      phone_tests:
+        description: Run Android emulator UI smoke tests and capture screenshots
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, Android lint, APK and UI test compilation
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+      - name: Prepare installable APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/hand-free-v0.1.0-debug.apk
+          cd dist
+          sha256sum hand-free-v0.1.0-debug.apk > SHA256SUMS.txt
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/hand-free-v0.1.0-debug.apk
+          archive: false
+          if-no-files-found: error
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-and-lint-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+            dist/SHA256SUMS.txt
+      - name: Upload instrumentation APK
+        if: inputs.phone_tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: instrumentation-apk
+          path: app/build/outputs/apk/androidTest/debug/*.apk
+
+  phone:
+    if: inputs.phone_tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Allow emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --stacktrace
+      - name: Collect screenshots
+        if: always()
+        run: |
+          mkdir -p screenshots
+          adb pull /sdcard/Android/data/com.handfree.app/files/screenshots/. screenshots/ || true
+      - name: Upload phone screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-phone-check
+          path: |
+            screenshots/
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
