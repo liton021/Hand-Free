@@ -27,14 +27,16 @@ class CloudVoiceOutput(
 
     override suspend fun speak(text: String) {
         if (text.isBlank()) return
+        var temporaryAudio: File? = null
         try {
             val audio = synthesizer.synthesize(text)
             val file = withContext(Dispatchers.IO) {
-                File.createTempFile("hand-free-speech-", if (audio.mimeType.contains("wav")) ".wav" else ".audio", context.cacheDir)
-                    .also { it.writeBytes(audio.bytes) }
+                File.createTempFile("hand-free-speech-", if (audio.mimeType.contains("wav")) ".wav" else ".audio", context.cacheDir).also {
+                    temporaryAudio = it
+                    it.writeBytes(audio.bytes)
+                }
             }
-            try { withTimeout(100_000) { play(file) } }
-            finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { file.delete() } }
+            withTimeout(100_000) { play(file) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -47,7 +49,7 @@ class CloudVoiceOutput(
                 val device = fallback ?: VoiceOutput(context, settings.language).also { fallback = it }
                 device.speak(text)
             }
-        }
+        } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { temporaryAudio?.delete() }; Unit }
     }
 
     private suspend fun play(file: File) = suspendCancellableCoroutine<Unit> { continuation ->

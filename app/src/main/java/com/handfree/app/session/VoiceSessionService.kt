@@ -41,8 +41,8 @@ class VoiceSessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             STOP -> { stopSession(); return START_NOT_STICKY }
-            LISTEN -> if (session != null) { SessionStore.requestListen(); return START_NOT_STICKY }
-            PAUSE -> if (session != null) { SessionStore.requestPause(); return START_NOT_STICKY }
+            LISTEN -> { if (session != null) SessionStore.requestListen() else stopSelf(); return START_NOT_STICKY }
+            PAUSE -> { if (session != null) SessionStore.requestPause() else stopSelf(); return START_NOT_STICKY }
         }
         if (session != null || stopping) return START_NOT_STICKY
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {

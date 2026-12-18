@@ -146,7 +146,8 @@ class SettingsStore(context: Context) {
         ModelRole.entries.forEach { require(settings.connection(it).formatError() == null) }
         val cleaned = ModelRole.entries.fold(settings) { current, role ->
             val connection = current.connection(role)
-            current.withConnection(role, connection.copy(endpoint = connection.endpoint.trim().trimEnd('/'), model = connection.model.trim().removePrefix("models/"), apiKey = connection.apiKey.trim()))
+            val model = if (connection.provider == ApiProvider.Google) connection.model.trim().removePrefix("models/") else connection.model.trim()
+            current.withConnection(role, connection.copy(endpoint = connection.endpoint.trim().trimEnd('/'), model = model, apiKey = connection.apiKey.trim()))
         }
         val encrypted = encrypt(json.encodeToString(cleaned))
         check(prefs.edit().putString("configuration_v2", encrypted)

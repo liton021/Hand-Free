@@ -31,7 +31,7 @@ class ScreenshotCapture(
     private val setOverlayVisible: (Boolean) -> Unit,
 ) {
     suspend fun capture(expected: ScreenSnapshot): ScreenImage {
-        check(Build.VERSION.SDK_INT >= 30) { "Screenshot vision-এর জন্য Android 11 বা নতুন সংস্করণ লাগবে। UI-এর লেখা দিয়ে কাজ করা যাবে।" }
+        if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("Screenshot vision-এর জন্য Android 11 বা নতুন সংস্করণ লাগবে। UI-এর লেখা দিয়ে কাজ করা যাবে।")
         check(SessionStore.state.value.active) { "সেশন থেমেছে।" }
         check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "ফোন আনলক করুন।" }
         check(expected.packageName !in setOf(service.packageName, "unavailable", "locked")) { "এই স্ক্রিনের ছবি নেওয়া হবে না। অন্য অ্যাপ খুলুন।" }
