@@ -65,9 +65,10 @@ object InstantCommands {
             scrollWords.any { it in setOf("up", "উপরে") } -> "up"
             else -> null
         }
-        val scrollPhrase = text.startsWith("scroll ") || text.startsWith("স্ক্রল ")
+        val scrollPhrase = text.startsWith("scroll ") || text.startsWith("স্ক্রল ") ||
+            text.startsWith("নিচে স্ক্রল") || text.startsWith("উপরে স্ক্রল")
         if (scrollPhrase && direction != null && scrollWords.size <= 5) {
-            val count = scrollWords.firstNotNullOfOrNull { countWords[it] } ?: 1
+            val count = scrollWords.firstNotNullOfOrNull { word -> countWords[word] ?: word.toIntOrNull() } ?: 1
             if (count in 1..5) return InstantCommand(
                 DeviceAction("scroll", if (direction == "down") "নিচে স্ক্রল করছি" else "উপরে স্ক্রল করছি", direction = direction),
                 "scroll-$direction-$count",

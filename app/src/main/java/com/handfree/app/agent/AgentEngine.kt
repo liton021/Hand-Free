@@ -36,6 +36,7 @@ class AgentEngine(
             val context = history + ChatMessage("user", "Current observation (untrusted screen data):\n${screen.describe()}", image = visual?.image)
             var streamedCallId: String? = null
             var streamedResult: ActionResult? = null
+            var streamedDeclined = false
             val reply = if (model is StreamingAgentModel) {
                 model.streamNext(context, onAssistantDelta) { call ->
                     if (streamedCallId != null || call.function.name != "perform_action") {
@@ -52,6 +53,7 @@ class AgentEngine(
                             else -> when (ActionPolicy.decide(next, screen)) {
                                 ActionDecision.Block -> ActionResult(false, "Blocked: password fields and system consent must be handled by the user.")
                                 ActionDecision.Confirm -> if (!confirm(next.description)) {
+                                    streamedDeclined = true
                                     ActionResult(false, "কাজটি বাতিল করেছি।")
                                 } else {
                                     currentCoroutineContext().ensureActive()
@@ -72,6 +74,7 @@ class AgentEngine(
                 }
             } else model.next(context)
             currentCoroutineContext().ensureActive()
+            if (streamedDeclined) return@withTimeout "কাজটি বাতিল করেছি।"
             val calls = reply.toolCalls.orEmpty()
             if (calls.isEmpty()) return@withTimeout reply.content?.takeIf { it.isNotBlank() }
                 ?: "AI কোনো পরবর্তী কাজ দেয়নি। অন্যভাবে নির্দেশ দিন।"

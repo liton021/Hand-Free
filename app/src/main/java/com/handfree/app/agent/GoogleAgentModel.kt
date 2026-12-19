@@ -90,7 +90,7 @@ class GoogleAgentModel(
     override suspend fun streamNext(
         messages: List<ChatMessage>,
         onText: (String) -> Unit,
-        onToolCall: suspend (ToolCall) -> Boolean = { false },
+        onToolCall: suspend (ToolCall) -> Boolean,
     ): ChatMessage {
         val parts = mutableListOf<JsonObject>()
         val calls = mutableListOf<ToolCall>()
@@ -126,11 +126,11 @@ class GoogleAgentModel(
                 if (seenCalls.add(signature)) {
                     val call = ToolCall(id, function = ToolFunction(name, arguments), providerId = providerId)
                     calls += call
-                    onToolCall(call)
                 }
             }
         }
         if (!sawData) return next(messages)
+        if (calls.size == 1) onToolCall(calls.single())
         require(text.isNotBlank() || calls.isNotEmpty())
         return ChatMessage("assistant", text.toString().ifBlank { null }, calls.takeIf { it.isNotEmpty() },
             providerParts = JsonArray(parts))

@@ -129,7 +129,7 @@ interface StreamingAgentModel : AgentModel {
         onToolCall: suspend (ToolCall) -> Boolean = { false },
     ): ChatMessage
 
-    override suspend fun next(messages: List<ChatMessage>): ChatMessage = streamNext(messages) {}
+    override suspend fun next(messages: List<ChatMessage>): ChatMessage = streamNext(messages, {}, { false })
 }
 
 interface DeviceController {

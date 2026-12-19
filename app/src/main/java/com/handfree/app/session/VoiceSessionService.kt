@@ -84,22 +84,27 @@ class VoiceSessionService : Service() {
 
     private suspend fun runSession() {
         val settings = SettingsStore(this).load()
-        check(settings.configured && settings.disclosureAccepted) { settings.configurationError() ?: "সেশন ব্যবহারের সম্মতি দিন।" }
+        check(settings.disclosureAccepted) { "সেশন ব্যবহারের আগে তথ্য পাঠানোর সম্মতি দিন।" }
         check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
         input = VoiceInput(this, settings.language, settings.preferOnDevice)
-        output = if (settings.speechMode == SpeechMode.Cloud) CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
+        output = if (settings.configured && settings.speechMode == SpeechMode.Cloud) CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
             else VoiceOutput(this, settings.language)
         val device = AccessibilityDevice()
-        val provider = ModelFactory.create(settings.resolved(ModelRole.Agent))
-        val model = AgentModel { messages -> SessionStore.phase(SessionPhase.Thinking); provider.next(messages) }
-        val inspector = RoutedScreenInspector(settings, device)
-        val engine = AgentEngine(model, device, ::confirm, onStep = { description ->
-            SessionStore.phase(SessionPhase.Acting)
-            SessionStore.event("action", description)
-        }, inspector = ScreenInspector { question, screen ->
-            SessionStore.event("action", "স্ক্রিন দেখছি: $question")
-            inspector.inspect(question, screen)
-        }, onAssistantDelta = SessionStore::responseDelta)
+        val engine = if (settings.configured) {
+            val provider = ModelFactory.create(settings.resolved(ModelRole.Agent))
+            val model = AgentModel { messages -> SessionStore.phase(SessionPhase.Thinking); provider.next(messages) }
+            val inspector = RoutedScreenInspector(settings, device)
+            AgentEngine(model, device, ::confirm, onStep = { description ->
+                SessionStore.phase(SessionPhase.Acting)
+                SessionStore.event("action", description)
+            }, inspector = ScreenInspector { question, screen ->
+                SessionStore.event("action", "স্ক্রিন দেখছি: $question")
+                inspector.inspect(question, screen)
+            }, onAssistantDelta = SessionStore::responseDelta)
+        } else {
+            SessionStore.event("notice", "API key না থাকায় শুধু দ্রুত local command চালু আছে। AI কাজের জন্য Settings-এ সংযোগ দিন।")
+            null
+        }
         // The microphone service stays visible across apps until the user ends it.
         // Silence pauses recognition; the bubble can restart it without opening the activity.
         var paused = false
@@ -109,7 +114,7 @@ class VoiceSessionService : Service() {
                 if (SessionStore.controls.receive() == SessionControl.Pause) continue
                 paused = false
             }
-            when (runTurn(engine, device)) {
+            when (runTurn(engine, device, settings.configurationError())) {
                 TurnResult.Stop -> return
                 TurnResult.Pause -> paused = true
                 TurnResult.Continue, TurnResult.Listen -> Unit
@@ -119,7 +124,7 @@ class VoiceSessionService : Service() {
 
     private enum class TurnResult { Continue, Pause, Stop, Listen }
 
-    private suspend fun runTurn(engine: AgentEngine, device: DeviceController): TurnResult = coroutineScope {
+    private suspend fun runTurn(engine: AgentEngine?, device: DeviceController, configurationError: String?): TurnResult = coroutineScope {
         val turn = async {
             SessionStore.phase(SessionPhase.Listening)
             SessionStore.clearResponse()
@@ -134,7 +139,9 @@ class VoiceSessionService : Service() {
                 SessionStore.event("assistant", result)
                 return@async TurnResult.Continue
             }
-            val answer = try { engine.run(command) }
+            val answer = if (engine == null) {
+                configurationError ?: "এই নির্দেশের জন্য Settings-এ AI সংযোগ দিন।"
+            } else try { engine.run(command) }
             catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 "এই কাজে তিন মিনিটের সময়সীমা হয়েছে। পরের নির্দেশ দিন।"
@@ -229,7 +236,7 @@ class VoiceSessionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Hand Free · ${state.phase.label}")
-            .setContentText(state.utterance.ifBlank { state.response }.ifBlank { state.partial }.ifBlank { "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
+            .setContentText(state.utterance.ifBlank { state.response }.ifBlank { state.partial }.ifBlank { state.events.lastOrNull()?.text ?: "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))
             .addAction(R.drawable.ic_notification, "বিরতি", control(PAUSE, 3))

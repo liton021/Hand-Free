@@ -10,7 +10,7 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 | ভিশন | মূল মডেলের প্রশ্ন অনুযায়ী screenshot বর্ণনা, লেখা পড়া ও বাটন খোঁজা | Google Gemini native অথবা image input সমর্থিত OpenAI-compatible chat completions |
 | কণ্ঠ | মূল মডেলের লেখা উত্তরকে অডিওতে রূপ দেওয়া | Google Gemini speech generation অথবা OpenAI-compatible `/audio/speech` |
 
-নতুন ইনস্টলে তিনটি সংযোগই Google। কাজ ও ভিশনের default `gemini-3.8-flash`; কণ্ঠের default `gemini-3.8-flash-tts`, voice `Kore`। Model ID সম্পাদনা করা যাবে। প্রতিটি ভূমিকায় আলাদা provider, base URL, model ও key রাখা যায়। একই provider ও একই base URL হলে মূল মডেলের key reuse করা যায়; ভিন্ন URL-এ key reuse প্রত্যাখ্যান করা হয়। মডেল ও endpoint-এর বাস্তব সমর্থন আপনার সেবার ওপর নির্ভর করে।
+নতুন ইনস্টলে তিনটি সংযোগই Google। কাজ ও ভিশনের default `gemini-3.8-flash`; কণ্ঠের default `gemini-3.8-flash-tts`, voice `Kore`। Model ID সম্পাদনা করা যাবে। প্রতিটি ভূমিকায় আলাদা provider, base URL, model ও key রাখা যায়। একই provider ও একই base URL হলে মূল মডেলের key reuse করা যায়; ভিন্ন URL-এ key reuse প্রত্যাখ্যান করা হয়। মডেল ও endpoint-এর বাস্তব সমর্থন আপনার সেবার ওপর নির্ভর করে। API key না দিয়েও session শুরু করে local fast commands চালানো যায়; model-নির্ভর নির্দেশের জন্য কাজ ও উত্তর সংযোগ configure করতে হবে।
 
 **উত্তরের বক্তব্য মূল মডেল তৈরি করে। TTS মডেল সেই বক্তব্য শোনায়।** ভয়েস ইনপুট চিনতে Android-এর speech recognition ব্যবহার করা হয়; সেটি এই তিনটি output/model সংযোগ থেকে আলাদা।
 
@@ -33,7 +33,7 @@ Freefall-এর মতো দ্রুত feedback পাওয়ার জন�
 
 - **Instant commands:** `হোমে যাও`, `পেছনে যাও`, `সাম্প্রতিক অ্যাপ দেখাও`, `নোটিফিকেশন দেখাও`, `নিচে স্ক্রল করো`, `উপরে স্ক্রল করো` এবং একক `open YouTube`-এর মতো পরিষ্কার নির্দেশ model/API-তে না গিয়ে Accessibility দিয়ে সরাসরি চলে। Scrollable UI প্রকাশ না করলেও native swipe fallback আছে। একাধিক কাজ জোড়া থাকলে (`নিচে স্ক্রল করো এবং YouTube খুলো`) নিরাপত্তার জন্য planner path-এ যায়।
 - **Early voice path:** speech recognizer-এর partial result-এ কেবল unambiguous global navigation স্থির হলে final transcript-এর আগেই কাজ শুরু হয়। দীর্ঘ বা দ্ব্যর্থক বাক্য partial থেকে চালানো হয় না।
-- **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়; complete `perform_action` tool পেলে response শেষ হওয়ার অপেক্ষা না করে safety gate-এর মধ্য দিয়ে action শুরু হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
+- **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়। পুরো response-এ ঠিক একটি complete `perform_action` tool থাকলে সেটি safety gate-এর মধ্য দিয়ে চালানো হয়; একাধিক action থাকলে সব প্রত্যাখ্যাত হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
 - **Event-driven settling:** প্রতিটি action-এর আগে fresh Accessibility observation থাকে। action-এর পর Accessibility event এলে সঙ্গে সঙ্গে পরের observation হয়; event না এলে ছোট timeout fallback থাকে। ফলে প্রতিটি ধাপে অপ্রয়োজনীয় fixed delay জমে না।
 - **Fresh completion:** action চালানো মানেই কাজ শেষ বলা হয় না। পরের screen observation model-এ ফিরে যায়; model নতুন screen দেখে পরের ধাপ বা সংক্ষিপ্ত উত্তর দেয়।
 
@@ -45,14 +45,14 @@ Desktop Freefall-এর continuous screen stream Android-এ সরাসরি 
 
 এই editing workspace-এ project code, test, Gradle বা emulator চালানো হয় না। সব executable validation **GitHub Actions**-এ হয়; এই নিয়ম [AGENTS.md](AGENTS.md)-এও আছে।
 
-[Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। এটি v0.2.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
+[Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। বর্তমান source v0.3.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
 
 **Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, image routing ও speech audio format-এর unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না।
 
 ## ফোনে শুরু করুন
 
 1. Android 8.0+ ফোনে APK ইনস্টল করুন। **Screenshot vision-এর জন্য Android 11+** লাগবে; পুরোনো ফোনে UI tree দিয়ে কাজ করা যাবে।
-2. **মডেল ও কণ্ঠ → কাজ ও উত্তর** অংশে Google AI Studio key দিন। Google base URL `https://generativelanguage.googleapis.com/v1beta`।
+2. AI দিয়ে app খোলা, screen বোঝা ও বহু-ধাপের কাজের জন্য **মডেল ও কণ্ঠ → কাজ ও উত্তর** অংশে Google AI Studio key দিন। Google base URL `https://generativelanguage.googleapis.com/v1beta`। API key ছাড়াও accessibility চালু করে সেশন শুরু করলে হোম, ব্যাক, স্ক্রল, notification এবং একক app খোলার local command কাজ করবে।
 3. Google-এর default vision ও কণ্ঠ একই key ব্যবহার করবে। চাইলে সংশ্লিষ্ট ট্যাবে আলাদা API দিন। OpenAI-compatible বেছে নিলে base URL, model ও key দিন; শেষে `/chat/completions` বা `/audio/speech` দেবেন না।
 4. সম্মতির বিবরণ পড়ে ফোনের **Settings → Accessibility → Hand Free** চালু করুন। Android restricted settings দেখালে App info থেকে ব্যবহারকারীকেই অনুমতি দিতে হবে।
 5. মাইক্রোফোন ও notification-এর অনুমতি দিন। অ্যাপ সামনে রেখে **কথা শুরু করুন** চাপুন। **শুনছি** দেখালে নির্দেশ বলুন।
@@ -64,7 +64,7 @@ Android 12+ এ সমর্থিত engine ও ভাষা প্যাক �
 
 ## তথ্য ও সীমা
 
-নির্দেশ, UI-এর লেখা ও app list মূল মডেল পায়। Visual প্রশ্নে screenshot মূল বা আলাদা vision provider পায়; TTS provider শুধু বলা উত্তরের লেখা পায়। Android password হিসেবে চিহ্নিত ফিল্ডের লেখা বাদ দেওয়া হয়, screenshot-এ তার অংশ ঢেকে দেওয়া হয়। UI tree-এর বাইরে দৃশ্যমান ব্যক্তিগত তথ্য ছবিতে থাকতে পারে। Hand Free-র নিজের settings screen-এর ছবি ও UI text পাঠানো হয় না।
+নির্দেশ, UI-এর লেখা ও app list main model configure থাকলে সেটি পায়। model ছাড়া local fast command কেবল ফোনে চলে। Visual প্রশ্নে screenshot মূল বা আলাদা vision provider পায়; TTS provider শুধু বলা উত্তরের লেখা পায়। Android password হিসেবে চিহ্নিত ফিল্ডের লেখা বাদ দেওয়া হয়, screenshot-এ তার অংশ ঢেকে দেওয়া হয়। UI tree-এর বাইরে দৃশ্যমান ব্যক্তিগত তথ্য ছবিতে থাকতে পারে। Hand Free-র নিজের settings screen-এর ছবি ও UI text পাঠানো হয় না।
 
 তিনটি সংযোগের তথ্য Android Keystore-এর AES-GCM key দিয়ে এনক্রিপ্ট করা থাকে; backup ও device transfer থেকে বাদ। Transcript ও screenshot মেমরিতে রাখা হয়; synthesized audio playback-এর জন্য app cache-এ অস্থায়ী ফাইল হয় ও playback শেষে মুছে যায়। নিজস্ব backend বা analytics নেই।
 

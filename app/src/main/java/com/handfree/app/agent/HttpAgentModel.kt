@@ -62,16 +62,13 @@ class HttpAgentModel(
                 function?.get("name")?.jsonPrimitive?.contentOrNull?.let { partial.name = it }
                 function?.get("arguments")?.jsonPrimitive?.contentOrNull?.let { partial.arguments.append(it) }
                 val args = partial.arguments.toString()
-                if (!partial.attempted && partial.name.isNotBlank() && runCatching { json.parseToJsonElement(args) }.isSuccess) {
-                    partial.attempted = true
-                    onToolCall(ToolCall(partial.id.ifBlank { "stream_$index" }, function = ToolFunction(partial.name, args)))
-                }
             }
         }
         if (!sawData) return next(messages)
         val calls = tools.values.mapIndexed { index, partial ->
             ToolCall(partial.id.ifBlank { "stream_$index" }, function = ToolFunction(partial.name, partial.arguments.toString()))
         }.takeIf { it.isNotEmpty() }
+        if (calls?.size == 1) onToolCall(calls.single())
         val result = ChatMessage("assistant", text.toString().ifBlank { null }, calls)
         validate(result)
         return result

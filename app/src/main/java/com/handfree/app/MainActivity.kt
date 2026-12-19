@@ -110,7 +110,6 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         uiError = null
         when {
-            !settings.configured -> { uiError = settings.configurationError(); editing = true }
             !settings.disclosureAccepted -> withConsent("start")
             !HandFreeAccessibilityService.connected.value -> openAccessibility()
             else -> requestMicrophone(true)

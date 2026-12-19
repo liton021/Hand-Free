@@ -12,7 +12,6 @@ import android.speech.SpeechRecognizer
 import com.handfree.app.agent.InstantCommands
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import android.os.SystemClock
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 class SpeechInputException(val retryable: Boolean, message: String) : Exception(message)
@@ -32,18 +31,8 @@ class VoiceInput(context: Context, private val language: String, preferOnDevice:
 
     suspend fun listen(onPartial: (String) -> Unit): String = suspendCancellableCoroutine { continuation ->
         var earlyCandidate: String? = null
-        var earlyAt = 0L
         var stablePartials = 0
-        val earlyHandler = Handler(Looper.getMainLooper())
-        var earlyRunnable: Runnable? = null
-        fun cancelEarly() {
-            earlyRunnable?.let(earlyHandler::removeCallbacks)
-            earlyRunnable = null
-            earlyCandidate = null
-            stablePartials = 0
-        }
         continuation.invokeOnCancellation {
-            earlyHandler.removeCallbacksAndMessages(null)
             if (Looper.myLooper() == Looper.getMainLooper()) recognizer.cancel()
             else Handler(Looper.getMainLooper()).post { recognizer.cancel() }
         }
@@ -52,40 +41,34 @@ class VoiceInput(context: Context, private val language: String, preferOnDevice:
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() {
+                val candidate = earlyCandidate
+                if (continuation.isActive && stablePartials >= 2 && candidate != null) {
+                    continuation.resume(candidate)
+                    recognizer.cancel()
+                }
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
             override fun onPartialResults(partialResults: Bundle?) {
                 if (!continuation.isActive) return
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 onPartial(partial)
                 if (!InstantCommands.canStartEarly(partial)) {
-                    cancelEarly()
+                    earlyCandidate = null
+                    stablePartials = 0
                     return
                 }
                 if (earlyCandidate == partial) {
                     stablePartials++
                 } else {
                     earlyCandidate = partial
-                    earlyAt = SystemClock.elapsedRealtime()
                     stablePartials = 1
-                }
-                if (stablePartials >= 2 && earlyRunnable == null) {
-                    val runnable = Runnable {
-                        if (continuation.isActive && earlyCandidate == partial && SystemClock.elapsedRealtime() - earlyAt >= 420) {
-                            continuation.resume(partial)
-                            recognizer.cancel()
-                        }
-                    }
-                    earlyRunnable = runnable
-                    earlyHandler.postDelayed(runnable, 450)
                 }
             }
             override fun onResults(results: Bundle?) {
-                cancelEarly()
                 if (continuation.isActive) continuation.resume(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty())
             }
             override fun onError(error: Int) {
-                cancelEarly()
                 if (!continuation.isActive) return
                 val retryable = error in setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
                 val message = when (error) {

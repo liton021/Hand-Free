@@ -51,6 +51,7 @@ class ProviderHttp(private val client: OkHttpClient = defaultClient()) {
         } catch (known: ProviderException) {
             throw known
         } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
             throw ProviderException("AI সেবার সঙ্গে সংযোগ করা যায়নি। ইন্টারনেট ও API ঠিকানা দেখুন।")
         }
     }
@@ -91,6 +92,7 @@ class ProviderHttp(private val client: OkHttpClient = defaultClient()) {
         } catch (known: ProviderException) {
             throw known
         } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
             throw ProviderException("AI সেবার সঙ্গে সংযোগ করা যায়নি। ইন্টারনেট ও API ঠিকানা দেখুন।")
         } finally {
             cancellation?.dispose()

@@ -98,7 +98,11 @@ fun HomeScreen(
                     Spacer(Modifier.width(10.dp))
                     Text(if (session.active) "সেশন থামান" else "কথা শুরু করুন", fontSize = 18.sp)
                 }
-                Text(if (session.active) "অন্য অ্যাপেও থামান কন্ট্রোল থাকবে" else "শুনছি দেখালে আপনার নির্দেশ বলুন",
+                Text(when {
+                    session.active -> "অন্য অ্যাপেও থামান কন্ট্রোল থাকবে"
+                    !settings.configured -> "API ছাড়াও হোম, স্ক্রল ও অ্যাপ খোলার দ্রুত নির্দেশ চলবে"
+                    else -> "শুনছি দেখালে আপনার নির্দেশ বলুন"
+                },
                     color = Slate, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
             }
         }

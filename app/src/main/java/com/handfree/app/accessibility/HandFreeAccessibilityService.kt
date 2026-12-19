@@ -53,7 +53,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     // Receiving an event never reads a screen or sends data. It only lets the
     // running agent replace a blind settle delay with a short event wait.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null) screenChanges.trySend(Unit)
+        if (SessionStore.state.value.active && event?.packageName?.toString() != packageName) screenChanges.trySend(Unit)
     }
 
     override fun onInterrupt() {
@@ -141,7 +141,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
             refreshApps()
             val packageName = action.packageName?.takeIf { it in apps } ?: action.appName?.let { wanted ->
                 apps.entries.firstOrNull { it.value.equals(wanted, ignoreCase = true) }?.key
-                    ?: apps.entries.firstOrNull { it.value.contains(wanted, ignoreCase = true) }?.key
+                    ?: apps.entries.filter { it.value.contains(wanted, ignoreCase = true) }.singleOrNull()?.key
             }
             if (packageName == null) return ActionResult(false, "App is not in the launchable-app list.")
             val intent = packageManager.getLaunchIntentForPackage(packageName)
@@ -170,12 +170,15 @@ class HandFreeAccessibilityService : AccessibilityService() {
             else fresh.nodes.firstOrNull { it.id == action.nodeId }
         if (action.kind == "scroll" && target == null) {
             val (width, height) = displaySize()
-            val x = width / 2f
-            val fromY = if (action.direction in setOf("down", "right")) height * 0.68f else height * 0.32f
-            val toY = if (action.direction in setOf("down", "right")) height * 0.32f else height * 0.68f
+            val horizontal = action.direction in setOf("left", "right")
+            val forward = action.direction in setOf("down", "right")
+            val fromX = if (horizontal && forward) width * 0.68f else width * 0.32f
+            val toX = if (horizontal && forward) width * 0.32f else width * 0.68f
+            val fromY = if (!horizontal && forward) height * 0.68f else height * 0.32f
+            val toY = if (!horizontal && forward) height * 0.32f else height * 0.68f
             clearPendingScreenEvents()
             overlay.setVisible(false)
-            return try { result(gesture(x, fromY, x, toY, 260)) } finally { overlay.setVisible(true) }
+            return try { result(gesture(fromX, fromY, toX, toY, 260)) } finally { overlay.setVisible(true) }
         }
         if (action.kind !in setOf("swipe", "tap_point") && target == null) return ActionResult(false, "Target is absent. Use an ID from the new observation.")
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
@@ -294,7 +297,10 @@ class HandFreeAccessibilityService : AccessibilityService() {
     }
 
     suspend fun waitForScreenChange(timeoutMillis: Long) {
-        withTimeoutOrNull(timeoutMillis.coerceAtLeast(40)) { screenChanges.receive() }
+        withTimeoutOrNull(timeoutMillis.coerceAtLeast(40)) {
+            screenChanges.receive()
+            while (withTimeoutOrNull(140) { screenChanges.receive() } != null) Unit
+        }
     }
 
     companion object {
