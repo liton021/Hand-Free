@@ -3,12 +3,12 @@ package com.handfree.app.voice
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AcousticEchoCanceler
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.SystemClock
 import com.handfree.app.accessibility.AccessibilityDevice
 import com.handfree.app.agent.ActionDecision
