@@ -46,12 +46,12 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
     }) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(when (role) { ModelRole.Agent -> "কথা বুঝবে, কাজ করবে"; ModelRole.Vision -> "প্রয়োজনে স্ক্রিন দেখবে"; ModelRole.Speech -> "উত্তর কণ্ঠে শোনাবে" },
+            Text(when (role) { ModelRole.Agent -> "কথা বুঝবে, কাজ করবে"; ModelRole.Vision -> "প্রয়োজনে স্ক্রিন দেখবে"; ModelRole.Speech -> "উত্তর কণ্ঠে শোনানো (ঐচ্ছিক)" },
                 fontSize = 24.sp, fontWeight = FontWeight.Medium)
             Text(when (role) {
                 ModelRole.Agent -> "এই মডেল আপনার সঙ্গে কথা বলবে ও ফোনে কাজের সিদ্ধান্ত নেবে। Google Gemini অথবা tool calling সমর্থিত OpenAI-compatible API দিন।"
                 ModelRole.Vision -> "মূল মডেল দেখতে চাইলে নিজের vision ব্যবহার করবে। সেটি ছবি বুঝতে না পারলে এই সহায়ক মডেল স্ক্রিন দেখে প্রশ্নের উত্তর দেবে।"
-                ModelRole.Speech -> "মূল মডেলের লেখা উত্তর এই TTS মডেল কণ্ঠে শোনাবে। সেবাটির speech generation সমর্থন থাকতে হবে।"
+                ModelRole.Speech -> "চাইলে মূল মডেলের লেখা উত্তর এই TTS মডেল কণ্ঠে শোনাবে। বন্ধ থাকলে উত্তর স্ক্রিনে ও নোটিফিকেশনে দেখা যাবে; গুরুত্বপূর্ণ কাজের অনুমতি ফোনের কণ্ঠে চাওয়া হবে। সেবাটির speech generation সমর্থন থাকতে হবে।"
             }, color = Slate, lineHeight = 24.sp)
 
             if (role == ModelRole.Vision) {
@@ -73,6 +73,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     FilterChip(draft.speechMode == SpeechMode.Cloud, { draft = draft.copy(speechMode = SpeechMode.Cloud) }, label = { Text("API দিয়ে কণ্ঠ") })
                     FilterChip(draft.speechMode == SpeechMode.Device, { draft = draft.copy(speechMode = SpeechMode.Device) }, label = { Text("ফোনের TTS") })
                 }
+                SettingSwitch("উত্তর কণ্ঠে বলুন", "বন্ধ থাকলে উত্তর স্ক্রিনে দেখাবে। গুরুত্বপূর্ণ কাজের আগে ফোনের কণ্ঠে অনুমতি চাইবে।",
+                    draft.speakReplies) { draft = draft.copy(speakReplies = it) }
             }
 
             if (role != ModelRole.Speech || draft.speechMode == SpeechMode.Cloud) {

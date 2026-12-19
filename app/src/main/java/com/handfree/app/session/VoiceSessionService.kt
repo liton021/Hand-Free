@@ -30,6 +30,7 @@ class VoiceSessionService : Service() {
     private var session: Job? = null
     private var input: VoiceInput? = null
     private var output: SpeechOutput? = null
+    private var speakReplies = false
     private var stopping = false
 
     override fun onCreate() {
@@ -86,13 +87,16 @@ class VoiceSessionService : Service() {
         val settings = SettingsStore(this).load()
         check(settings.disclosureAccepted) { "সেশন ব্যবহারের আগে তথ্য পাঠানোর সম্মতি দিন।" }
         check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
+        val configurationError = settings.configurationError()
+        speakReplies = settings.speakReplies
         input = VoiceInput(this, settings.language, settings.preferOnDevice)
-        output = if (settings.configured && settings.speechMode == SpeechMode.Cloud) CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
+        output = if (configurationError == null && speakReplies && settings.speechMode == SpeechMode.Cloud) {
+            CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
+        }
             else VoiceOutput(this, settings.language)
         val device = AccessibilityDevice()
-        val engine = if (settings.configured) {
-            val provider = ModelFactory.create(settings.resolved(ModelRole.Agent))
-            val model = AgentModel { messages -> SessionStore.phase(SessionPhase.Thinking); provider.next(messages) }
+        val engine = if (configurationError == null) {
+            val model = ModelFactory.create(settings.resolved(ModelRole.Agent))
             val inspector = RoutedScreenInspector(settings, device)
             AgentEngine(model, device, ::confirm, onStep = { description ->
                 SessionStore.phase(SessionPhase.Acting)
@@ -100,9 +104,9 @@ class VoiceSessionService : Service() {
             }, inspector = ScreenInspector { question, screen ->
                 SessionStore.event("action", "স্ক্রিন দেখছি: $question")
                 inspector.inspect(question, screen)
-            }, onAssistantDelta = SessionStore::responseDelta)
+            }, onAssistantDelta = SessionStore::responseDelta, onModelRequest = { SessionStore.phase(SessionPhase.Thinking) })
         } else {
-            SessionStore.event("notice", "API key না থাকায় শুধু দ্রুত local command চালু আছে। AI কাজের জন্য Settings-এ সংযোগ দিন।")
+            SessionStore.event("notice", "হোম, স্ক্রল ও অ্যাপ খোলা যাবে। অন্য কাজের জন্য মডেল সেটিংস দেখুন।")
             null
         }
         // The microphone service stays visible across apps until the user ends it.
@@ -114,7 +118,7 @@ class VoiceSessionService : Service() {
                 if (SessionStore.controls.receive() == SessionControl.Pause) continue
                 paused = false
             }
-            when (runTurn(engine, device, settings.configurationError())) {
+            when (runTurn(engine, device, configurationError)) {
                 TurnResult.Stop -> return
                 TurnResult.Pause -> paused = true
                 TurnResult.Continue, TurnResult.Listen -> Unit
@@ -124,19 +128,27 @@ class VoiceSessionService : Service() {
 
     private enum class TurnResult { Continue, Pause, Stop, Listen }
 
-    private suspend fun runTurn(engine: AgentEngine?, device: DeviceController, configurationError: String?): TurnResult = coroutineScope {
+    private suspend fun runTurn(engine: AgentEngine?, device: AccessibilityDevice, configurationError: String?): TurnResult = coroutineScope {
         val turn = async {
             SessionStore.phase(SessionPhase.Listening)
-            SessionStore.clearResponse()
-            val command = listen() ?: return@async TurnResult.Pause
+            var prepared: Pair<String, InstantCommand>? = null
+            val command = listen { partial ->
+                val transcript = partial.trim()
+                val instant = runCatching { InstantCommands.match(transcript, device::resolveApp) }.getOrNull()
+                if (instant != null) prepared = transcript to instant
+                instant != null && InstantCommands.canStartEarly(transcript)
+            } ?: return@async TurnResult.Pause
             if (VoiceCommands.isStop(command)) return@async TurnResult.Stop
             if (VoiceCommands.isPause(command)) return@async TurnResult.Pause
             SessionStore.event("user", command)
-            InstantCommands.match(command)?.let { instant ->
+            val instant = prepared?.takeIf { (partial, _) -> partial == command }?.second
+                ?: runCatching { InstantCommands.match(command, device::resolveApp) }.getOrNull()
+            if (instant != null) {
                 SessionStore.phase(SessionPhase.Acting)
                 SessionStore.event("action", instant.action.description)
                 val result = runInstant(device, instant)
                 SessionStore.event("assistant", result)
+                say(result)
                 return@async TurnResult.Continue
             }
             val answer = if (engine == null) {
@@ -154,6 +166,7 @@ class VoiceSessionService : Service() {
             select {
                 turn.onAwait { it }
                 SessionStore.controls.onReceive { control ->
+                    SessionStore.clearResponse()
                     if (control == SessionControl.Pause) TurnResult.Pause else TurnResult.Listen
                 }
             }
@@ -161,31 +174,51 @@ class VoiceSessionService : Service() {
     }
 
     /** Deterministic actions avoid a model/network round trip for common commands. */
-    private suspend fun runInstant(device: DeviceController, command: InstantCommand): String {
-        repeat(command.repeat) { index ->
+    private suspend fun runInstant(device: AccessibilityDevice, command: InstantCommand): String {
+        val action = command.action
+        when (action.kind) {
+            "home", "back", "recents", "notifications" -> {
+                val result = device.performGlobal(action)
+                if (!result.success) return "এই দ্রুত কাজটি এখন চালানো যায়নি।"
+                return when (action.kind) {
+                    "home" -> "হোম স্ক্রিনে গিয়েছি।"
+                    "back" -> "পেছনে ফিরেছি।"
+                    "recents" -> "সাম্প্রতিক অ্যাপ দেখিয়েছি।"
+                    else -> "নোটিফিকেশন নেমে এসেছে।"
+                }
+            }
+            "launch_app" -> {
+                val result = device.performLaunch(action)
+                if (!result.success) return "অ্যাপটি এখন খোলা যায়নি।"
+                val screen = device.observeAfterAction(ScreenSnapshot("launching", emptyList()), 650)
+                return if (screen.packageName == action.packageName) "অ্যাপ খুলেছে।" else "অ্যাপ খোলার নির্দেশ পাঠিয়েছি।"
+            }
+        }
+        val original = device.observe()
+        var screen = original
+        repeat(command.repeat) {
             currentCoroutineContext().ensureActive()
-            val screen = device.observe()
-            when (ActionPolicy.decide(command.action, screen)) {
+            if (screen.packageName != original.packageName) return "স্ক্রল করার সময় অ্যাপ বদলে গেছে।"
+            when (ActionPolicy.decide(action, screen)) {
                 ActionDecision.Block -> return "এই দ্রুত কাজটি নিরাপত্তার কারণে চালানো যায়নি।"
-                ActionDecision.Confirm -> if (!confirm(command.action.description)) return "কাজটি বাতিল করেছি।"
+                ActionDecision.Confirm -> if (!confirm(action.description)) return "কাজটি বাতিল করেছি।"
                 ActionDecision.Allow -> Unit
             }
-            val result = device.execute(command.action, screen)
-            if (!result.success) return result.message
-            if (command.repeat > 1 && index + 1 < command.repeat) device.waitAfterAction(80)
+            currentCoroutineContext().ensureActive()
+            val result = device.execute(action, screen)
+            if (!result.success) return "এই স্ক্রিনে নির্দেশটি চালানো যায়নি। আবার চেষ্টা করুন।"
+            screen = device.observeAfterAction(screen, 300)
         }
-        return when {
-            command.key.startsWith("scroll") -> "স্ক্রল করেছি।"
-            command.key == "home" -> "হোমে গিয়েছি।"
-            command.key == "back" -> "পেছনে ফিরেছি।"
-            else -> "হয়ে গেছে।"
-        }
+        return if (action.kind == "scroll") {
+            if (screen.packageName == original.packageName && screen.token != original.token) "স্ক্রল করেছি।"
+            else "স্ক্রলের নির্দেশ দিয়েছি।"
+        } else "Android নির্দেশটি গ্রহণ করেছে।"
     }
 
-    private suspend fun listen(attempts: Int = 3): String? {
+    private suspend fun listen(attempts: Int = 3, onSpeechEnd: (String) -> Boolean = { false }): String? {
         repeat(attempts) {
             try {
-                val text = withTimeoutOrNull(25_000) { input!!.listen(SessionStore::partial) }.orEmpty().trim()
+                val text = withTimeoutOrNull(25_000) { input!!.listen(SessionStore::partial, onSpeechEnd) }.orEmpty().trim()
                 if (text.isNotBlank()) return text
             } catch (error: SpeechInputException) { if (!error.retryable) throw error }
             delay(800)
@@ -194,6 +227,10 @@ class VoiceSessionService : Service() {
     }
 
     private suspend fun say(text: String) {
+        if (!speakReplies) {
+            SessionStore.response(text)
+            return
+        }
         SessionStore.speaking(text)
         output?.speak(text)
         delay(450)
@@ -236,7 +273,7 @@ class VoiceSessionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Hand Free · ${state.phase.label}")
-            .setContentText(state.utterance.ifBlank { state.response }.ifBlank { state.partial }.ifBlank { state.events.lastOrNull()?.text ?: "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
+            .setContentText(state.caption.ifBlank { state.events.lastOrNull()?.text ?: "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))
             .addAction(R.drawable.ic_notification, "বিরতি", control(PAUSE, 3))

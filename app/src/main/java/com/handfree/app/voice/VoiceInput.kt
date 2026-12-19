@@ -9,7 +9,6 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import com.handfree.app.agent.InstantCommands
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,9 +28,13 @@ class VoiceInput(context: Context, private val language: String, preferOnDevice:
             else SpeechRecognizer.createSpeechRecognizer(context)
     }
 
-    suspend fun listen(onPartial: (String) -> Unit): String = suspendCancellableCoroutine { continuation ->
-        var earlyCandidate: String? = null
+    suspend fun listen(
+        onPartial: (String) -> Unit,
+        onSpeechEnd: (String) -> Boolean = { false },
+    ): String = suspendCancellableCoroutine { continuation ->
+        var latestPartial = ""
         var stablePartials = 0
+        var decided = false
         continuation.invokeOnCancellation {
             if (Looper.myLooper() == Looper.getMainLooper()) recognizer.cancel()
             else Handler(Looper.getMainLooper()).post { recognizer.cancel() }
@@ -42,34 +45,38 @@ class VoiceInput(context: Context, private val language: String, preferOnDevice:
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() {
-                val candidate = earlyCandidate
-                if (continuation.isActive && stablePartials >= 2 && candidate != null) {
-                    continuation.resume(candidate)
-                    recognizer.cancel()
+                if (decided || !continuation.isActive || latestPartial.isBlank()) return
+                val accepted = runCatching { onSpeechEnd(latestPartial) }.getOrDefault(false)
+                if (accepted && stablePartials >= 2) {
+                    decided = true
+                    // Finish the old recognizer before the service starts the next listen call.
+                    runCatching { recognizer.cancel() }
+                    if (continuation.isActive) continuation.resume(latestPartial)
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
             override fun onPartialResults(partialResults: Bundle?) {
-                if (!continuation.isActive) return
+                if (decided || !continuation.isActive) return
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                onPartial(partial)
-                if (!InstantCommands.canStartEarly(partial)) {
-                    earlyCandidate = null
+                if (partial.isBlank()) {
+                    latestPartial = ""
                     stablePartials = 0
-                    return
-                }
-                if (earlyCandidate == partial) {
+                } else if (partial == latestPartial) {
                     stablePartials++
                 } else {
-                    earlyCandidate = partial
+                    latestPartial = partial
                     stablePartials = 1
                 }
+                onPartial(partial)
             }
             override fun onResults(results: Bundle?) {
-                if (continuation.isActive) continuation.resume(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty())
+                if (decided || !continuation.isActive) return
+                decided = true
+                continuation.resume(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty())
             }
             override fun onError(error: Int) {
-                if (!continuation.isActive) return
+                if (decided || !continuation.isActive) return
+                decided = true
                 val retryable = error in setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
                 val message = when (error) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "মাইক্রোফোনের অনুমতি দিন।"

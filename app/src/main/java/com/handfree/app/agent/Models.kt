@@ -1,10 +1,10 @@
 package com.handfree.app.agent
 
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonArray
-import kotlinx.coroutines.delay
 
 @Serializable
 data class DeviceAction(
@@ -14,7 +14,6 @@ data class DeviceAction(
     val text: String? = null,
     val direction: String? = null,
     @SerialName("package_name") val packageName: String? = null,
-    @SerialName("app_name") val appName: String? = null,
     @SerialName("start_x") val startX: Float? = null,
     @SerialName("start_y") val startY: Float? = null,
     @SerialName("end_x") val endX: Float? = null,
@@ -29,7 +28,7 @@ data class DeviceAction(
         kind in setOf("tap", "long_press", "type_text") && nodeId == null -> "A current node_id is required."
         nodeId != null && nodeId < 1 -> "Invalid node_id."
         kind == "type_text" && (text == null || text.length > 4000) -> "Text is required (maximum 4000 characters)."
-        kind == "launch_app" && packageName.isNullOrBlank() && appName.isNullOrBlank() -> "package_name or app_name is required."
+        kind == "launch_app" && packageName.isNullOrBlank() -> "package_name is required."
         kind == "scroll" && direction !in setOf("up", "down", "left", "right") -> "Invalid scroll direction."
         kind == "swipe" && listOf(startX, startY, endX, endY).any { it == null || !it.isFinite() || it !in 0.05f..0.95f } ->
             "Swipe coordinates must be between 0.05 and 0.95."
@@ -121,15 +120,11 @@ fun interface AgentModel {
     suspend fun next(messages: List<ChatMessage>): ChatMessage
 }
 
-/** Optional provider capability for showing text as it arrives. */
+/** Text can be previewed while the provider assembles a complete tool turn. */
 interface StreamingAgentModel : AgentModel {
-    suspend fun streamNext(
-        messages: List<ChatMessage>,
-        onText: (String) -> Unit,
-        onToolCall: suspend (ToolCall) -> Boolean = { false },
-    ): ChatMessage
+    suspend fun streamNext(messages: List<ChatMessage>, onText: (String) -> Unit): ChatMessage
 
-    override suspend fun next(messages: List<ChatMessage>): ChatMessage = streamNext(messages, {}, { false })
+    override suspend fun next(messages: List<ChatMessage>): ChatMessage = streamNext(messages) {}
 }
 
 interface DeviceController {
@@ -137,6 +132,9 @@ interface DeviceController {
     suspend fun execute(action: DeviceAction, observed: ScreenSnapshot): ActionResult
     suspend fun screenshot(observed: ScreenSnapshot): ScreenImage = throw IllegalStateException("এই ডিভাইসে screenshot পাওয়া যাচ্ছে না।")
 
-    /** Wait after a device action. Native clients can replace a blind sleep with an event. */
-    suspend fun waitAfterAction(millis: Long) { delay(millis) }
+    /** Read the result of an action. Native clients can wake up on a screen change. */
+    suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long): ScreenSnapshot {
+        delay(millis)
+        return observe()
+    }
 }

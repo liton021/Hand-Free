@@ -20,6 +20,7 @@ import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.SessionState
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.VoiceSessionService
+import com.handfree.app.session.caption
 import kotlin.math.abs
 
 /** Small Android accessibility overlay, independent of the activity and its navigation. */
@@ -46,7 +47,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
         if (!state.active) { close(); return }
         if (root == null) attach()
         status?.text = state.phase.label
-        caption?.text = state.confirmation ?: state.partial.ifBlank { state.response }.ifBlank { state.utterance }.ifBlank {
+        caption?.text = state.caption.ifBlank {
             state.events.lastOrNull()?.text ?: "আইকন টেনে সরান। নতুন নির্দেশ দিতে আবার শুনুন চাপুন।"
         }
         val needsApproval = state.confirmation != null

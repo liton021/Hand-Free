@@ -38,7 +38,7 @@ class AppSmokeTest {
         compose.onNodeWithTag("model-id").performScrollTo().assertIsDisplayed()
         screenshot("speech-settings")
         compose.onNodeWithTag("provider-OpenAiCompatible").performScrollTo().performClick()
-        compose.onNodeWithText("gpt-4o-mini-tts").assertIsDisplayed()
+        compose.onNodeWithText("gpt-4o-mini-tts").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("voice-name").performScrollTo()
         compose.onNodeWithText("alloy").assertIsDisplayed()
     }

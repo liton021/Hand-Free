@@ -7,7 +7,7 @@ import com.handfree.app.data.ModelRole
 import com.handfree.app.data.VisionMode
 
 object ModelFactory {
-    fun create(connection: ModelConnection, toolsEnabled: Boolean = true): AgentModel = when (connection.provider) {
+    fun create(connection: ModelConnection, toolsEnabled: Boolean = true): StreamingAgentModel = when (connection.provider) {
         ApiProvider.Google -> GoogleAgentModel(connection, toolsEnabled = toolsEnabled)
         ApiProvider.OpenAiCompatible -> HttpAgentModel(connection.endpoint, connection.model, connection.apiKey, toolsEnabled = toolsEnabled)
     }

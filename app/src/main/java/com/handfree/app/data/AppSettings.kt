@@ -79,6 +79,7 @@ data class AppSettings(
     val language: String = "bn-BD",
     val preferOnDevice: Boolean = true,
     val disclosureAccepted: Boolean = false,
+    val speakReplies: Boolean = false,
 ) {
     val configured: Boolean get() = configurationError() == null
     val usesVisionHelper: Boolean get() = visionMode == VisionMode.Separate || (visionMode == VisionMode.Automatic && !agent.supportsVision)
@@ -107,14 +108,16 @@ data class AppSettings(
 
     fun configurationError(): String? {
         for (role in ModelRole.entries) {
-            if (role == ModelRole.Vision && !usesVisionHelper) continue
-            if (role == ModelRole.Speech && speechMode == SpeechMode.Device) continue
             val connection = connection(role)
+            if (role != ModelRole.Agent && connection.useAgentKey && !canShareAgentKey(connection)) {
+                return "${role.label}: ভিন্ন সেবা বা URL-এর জন্য আলাদা API key দিন।"
+            }
+            if (role == ModelRole.Vision && !usesVisionHelper) continue
+            if (role == ModelRole.Speech && (!speakReplies || speechMode == SpeechMode.Device)) continue
             connection.formatError()?.let { return "${role.label}: $it" }
-            if (role != ModelRole.Agent && connection.useAgentKey && !canShareAgentKey(connection)) return "${role.label}: ভিন্ন সেবা বা URL-এর জন্য আলাদা API key দিন।"
             if (resolved(role).apiKey.isBlank()) return "${role.label}: API key দিন।"
         }
-        if (speechMode == SpeechMode.Cloud && voice.isBlank()) return "কণ্ঠ: voice name দিন।"
+        if (speakReplies && speechMode == SpeechMode.Cloud && voice.isBlank()) return "কণ্ঠ: voice name দিন।"
         return null
     }
 }

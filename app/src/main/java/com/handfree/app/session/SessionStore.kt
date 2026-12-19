@@ -26,6 +26,9 @@ data class SessionState(
     val response: String = "",
 )
 
+val SessionState.caption: String
+    get() = confirmation ?: partial.ifBlank { response }.ifBlank { utterance }
+
 object SessionStore {
     private val mutable = MutableStateFlow(SessionState())
     val state = mutable.asStateFlow()
@@ -36,14 +39,29 @@ object SessionStore {
         while (controls.tryReceive().isSuccess) { /* Drop controls from an ended session. */ }
         mutable.value = SessionState(active = true, phase = SessionPhase.Listening)
     }
-    fun phase(phase: SessionPhase) { mutable.update { it.copy(phase = phase, partial = "", utterance = "") } }
+    fun phase(phase: SessionPhase) {
+        mutable.update {
+            val response = if (phase == SessionPhase.Thinking || phase == SessionPhase.Acting) "" else it.response
+            it.copy(phase = phase, partial = "", utterance = "", response = response)
+        }
+    }
     fun speaking(text: String) { mutable.update { it.copy(phase = SessionPhase.Speaking, partial = "", utterance = text.take(2000), response = text.take(2000)) } }
-    fun responseDelta(text: String) { if (text.isNotBlank()) mutable.update { it.copy(response = (it.response + text).take(2000)) } }
+    fun responseDelta(text: String) {
+        if (text.isEmpty()) return
+        mutable.update {
+            if (it.active && it.phase == SessionPhase.Thinking) it.copy(response = (it.response + text).take(2000)) else it
+        }
+    }
     fun response(text: String) { mutable.update { it.copy(response = text.take(2000)) } }
     fun clearResponse() { mutable.update { it.copy(response = "") } }
     fun requestListen() { if (mutable.value.active) controls.trySend(SessionControl.Listen) }
     fun requestPause() { if (mutable.value.active) controls.trySend(SessionControl.Pause) }
-    fun partial(text: String) { mutable.update { it.copy(partial = text.take(400)) } }
+    fun partial(text: String) {
+        mutable.update {
+            val response = if (it.phase == SessionPhase.Listening && text.isNotBlank()) "" else it.response
+            it.copy(partial = text.take(400), response = response)
+        }
+    }
     fun event(type: String, text: String) {
         mutable.update { it.copy(events = (it.events + SessionEvent((it.events.lastOrNull()?.id ?: 0) + 1, type, text.take(2000))).takeLast(40)) }
     }

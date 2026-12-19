@@ -32,6 +32,46 @@ class GoogleAgentModelTest {
         assertFalse(body.toString().contains("google-test-key"))
     }
 
+    @Test fun `streamed Gemini turn previews text and exposes action only after stop`() = runBlocking {
+        val arguments = """{"kind":"home","description":"হোমে ফিরছি"}"""
+        val pieces = listOf(
+            """{"candidates":[{"content":{"role":"model","parts":[{"text":"একটু"}]},"finishReason":null}]}""",
+            """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"g-stream","name":"perform_action","args":$arguments}}]},"finishReason":null}]}""",
+            """{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}]}""",
+        )
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody(pieces.joinToString("") { "data: $it\n\n" }))
+        val deltas = mutableListOf<String>()
+        val messages = listOf(ChatMessage("user", "হোমে যাও"))
+        val response = model().streamNext(messages) { deltas += it }
+        assertEquals(listOf("একটু"), deltas)
+        assertEquals("একটু", response.content)
+        assertEquals("g-stream", response.toolCalls!!.single().id)
+        assertEquals("perform_action", response.toolCalls!!.single().function.name)
+        val request = server.takeRequest()
+        assertEquals("/v1beta/models/gemini-test:streamGenerateContent?alt=sse", request.path)
+    }
+
+    @Test fun `incomplete Gemini stream fails before any action can be returned`() = runBlocking {
+        val arguments = """{"kind":"home","description":"ফিরছি"}"""
+        val first = """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"g-cut","name":"perform_action","args":$arguments}}]},"finishReason":null}]}"""
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: $first\n\n"))
+        assertTrue(runCatching {
+            model().streamNext(listOf(ChatMessage("user", "হোমে যাও")), {})
+        }.exceptionOrNull() is ProviderException)
+    }
+
+    @Test fun `streaming unsupported falls back to a regular Gemini request`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+        server.enqueue(MockResponse().setBody("""{"candidates":[{"content":{"role":"model","parts":[{"text":"ঠিক আছে"}]},"finishReason":"STOP"}]}"""))
+        val model = model()
+        val messages = listOf(ChatMessage("user", "হ্যালো"))
+        assertEquals("ঠিক আছে", model.streamNext(messages, {}).content)
+        assertEquals("/v1beta/models/gemini-test:streamGenerateContent?alt=sse", server.takeRequest().path)
+        assertEquals("/v1beta/models/gemini-test:generateContent", server.takeRequest().path)
+    }
+
     @Test fun `preserves thought signatures and matches native function results`() = runBlocking {
         val originalParts = """[{"thought":true,"text":"private reasoning","thoughtSignature":"opaque-one"},{"thoughtSignature":"opaque-two","functionCall":{"id":"g-call","name":"perform_action","args":{"kind":"home","description":"ফিরছি"}}}]"""
         server.enqueue(MockResponse().setBody("""{"candidates":[{"content":{"role":"model","parts":$originalParts}}]}"""))

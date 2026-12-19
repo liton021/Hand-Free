@@ -8,11 +8,13 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 |---|---|---|
 | কাজ ও উত্তর | কথোপকথন, পরিকল্পনা ও ফোনে কাজের সিদ্ধান্ত | Google Gemini native অথবা OpenAI-compatible chat completions + function calling |
 | ভিশন | মূল মডেলের প্রশ্ন অনুযায়ী screenshot বর্ণনা, লেখা পড়া ও বাটন খোঁজা | Google Gemini native অথবা image input সমর্থিত OpenAI-compatible chat completions |
-| কণ্ঠ | মূল মডেলের লেখা উত্তরকে অডিওতে রূপ দেওয়া | Google Gemini speech generation অথবা OpenAI-compatible `/audio/speech` |
+| কণ্ঠ (ঐচ্ছিক) | চালু করলে মূল মডেলের লেখা উত্তর অডিওতে রূপ দেওয়া | Google Gemini speech generation অথবা OpenAI-compatible `/audio/speech` |
 
 নতুন ইনস্টলে তিনটি সংযোগই Google। কাজ ও ভিশনের default `gemini-3.8-flash`; কণ্ঠের default `gemini-3.8-flash-tts`, voice `Kore`। Model ID সম্পাদনা করা যাবে। প্রতিটি ভূমিকায় আলাদা provider, base URL, model ও key রাখা যায়। একই provider ও একই base URL হলে মূল মডেলের key reuse করা যায়; ভিন্ন URL-এ key reuse প্রত্যাখ্যান করা হয়। মডেল ও endpoint-এর বাস্তব সমর্থন আপনার সেবার ওপর নির্ভর করে। API key না দিয়েও session শুরু করে local fast commands চালানো যায়; model-নির্ভর নির্দেশের জন্য কাজ ও উত্তর সংযোগ configure করতে হবে।
 
-**উত্তরের বক্তব্য মূল মডেল তৈরি করে। TTS মডেল সেই বক্তব্য শোনায়।** ভয়েস ইনপুট চিনতে Android-এর speech recognition ব্যবহার করা হয়; সেটি এই তিনটি output/model সংযোগ থেকে আলাদা।
+**ডিফল্টে উত্তর কণ্ঠে শোনানো হয় না।** উত্তর স্ক্রিন, ভাসমান আইকন ও notification-এ দেখা যায়, তাই কাজ শেষে অতিরিক্ত TTS অপেক্ষা করতে হয় না। কণ্ঠে শুনতে চাইলে **মডেল ও কণ্ঠ → কণ্ঠ → উত্তর কণ্ঠে বলুন** চালু করুন; তখন বন্ধ থাকা অবস্থায় কণ্ঠের API key লাগে না। গুরুত্বপূর্ণ কাজের আগে অনুমতি চাওয়ার কথা ফোনের TTS (বা চালু থাকলে নির্বাচিত কণ্ঠ) বলবে।
+
+**উত্তরের বক্তব্য মূল মডেল তৈরি করে। চালু থাকলে TTS মডেল সেই বক্তব্য শোনায়।** ভয়েস ইনপুট চিনতে Android-এর speech recognition ব্যবহার করা হয়; সেটি এই তিনটি output/model সংযোগ থেকে আলাদা।
 
 ভিশনের **স্বয়ংক্রিয়** পদ্ধতিতে মূল মডেলের “ছবি বুঝতে পারে” সেটিং চালু থাকলে সেটিই screenshot পায়। সেটিং বন্ধ থাকলে সহায়ক vision মডেল ছবিটি দেখে মূল মডেলের নির্দিষ্ট প্রশ্নের উত্তর দেয়; মূল মডেল শুধু বর্ণনা পায়। **আলাদা মডেল** বেছে নিলে সব visual প্রশ্ন সহায়ক মডেলে যায়। **বন্ধ** রাখলে Accessibility tree দিয়েই কাজ করে। Google ডিফল্টে নিজের vision ব্যবহার করে, তাই আলাদা vision key প্রয়োজন হয় না।
 
@@ -31,10 +33,11 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 
 Freefall-এর মতো দ্রুত feedback পাওয়ার জন্য Android loop-এ কয়েকটি আলাদা পথ আছে:
 
-- **Instant commands:** `হোমে যাও`, `পেছনে যাও`, `সাম্প্রতিক অ্যাপ দেখাও`, `নোটিফিকেশন দেখাও`, `নিচে স্ক্রল করো`, `উপরে স্ক্রল করো` এবং একক `open YouTube`-এর মতো পরিষ্কার নির্দেশ model/API-তে না গিয়ে Accessibility দিয়ে সরাসরি চলে। Scrollable UI প্রকাশ না করলেও native swipe fallback আছে। একাধিক কাজ জোড়া থাকলে (`নিচে স্ক্রল করো এবং YouTube খুলো`) নিরাপত্তার জন্য planner path-এ যায়।
-- **Early voice path:** speech recognizer-এর partial result-এ কেবল unambiguous global navigation স্থির হলে final transcript-এর আগেই কাজ শুরু হয়। দীর্ঘ বা দ্ব্যর্থক বাক্য partial থেকে চালানো হয় না।
-- **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়। পুরো response-এ ঠিক একটি complete `perform_action` tool থাকলে সেটি safety gate-এর মধ্য দিয়ে চালানো হয়; একাধিক action থাকলে সব প্রত্যাখ্যাত হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
-- **Event-driven settling:** প্রতিটি action-এর আগে fresh Accessibility observation থাকে। action-এর পর Accessibility event এলে সঙ্গে সঙ্গে পরের observation হয়; event না এলে ছোট timeout fallback থাকে। ফলে প্রতিটি ধাপে অপ্রয়োজনীয় fixed delay জমে না।
+- **Instant commands:** `হোমে যাও`, `পেছনে যাও`, `সাম্প্রতিক অ্যাপ দেখাও`, `নোটিফিকেশন দেখাও`, `নিচে স্ক্রল করো`, `উপরে স্ক্রল করো` এবং ইনস্টল করা অ্যাপের পরিষ্কার নাম দিয়ে `open YouTube`/`YouTube খোলো`-এর মতো নির্দেশ model/API-তে না গিয়ে সরাসরি Accessibility দিয়ে চলে। Global navigation ও app launch-এ পুরো UI tree পড়ার আগে lock ও system-consent সুরক্ষা যাচাই হয়; scrollable UI প্রকাশ না করলেও native swipe fallback আছে; app শুধু launchable তালিকায় থাকা হুবহু নাম মিললেই খোলে, না মিললে অনিশ্চিত অনুরোধ planner-এ যায়। একাধিক কাজ জোড়া থাকলে (`নিচে স্ক্রল করো এবং YouTube খুলো`) planner path-এ যায়।
+- **Early voice path:** speech recognizer একই partial transcript অন্তত দুইবার দিলে এবং end-of-speech সংকেত এলে কেবল হুবহু global navigation (`go home`, `পেছনে যাও` ইত্যাদি) final transcript-এর আগেই কাজ শুরু করে। দীর্ঘ, app launch বা দ্ব্যর্থক বাক্য partial থেকে চালানো হয় না।
+- **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়। Provider `finishReason` দিয়ে turn সম্পূর্ণ ঘোষণা করার পরেই ঠিক একটি complete `perform_action` tool safety gate-এর মধ্য দিয়ে চালানো হয়; অসম্পূর্ণ বা malformed stream, finishReason ছাড়া tool call এবং একাধিক action সব প্রত্যাখ্যাত হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
+- **Event-driven settling:** target-ভিত্তিক প্রতিটি action-এর আগে fresh Accessibility observation ও token মিলিয়ে দেখা হয়। action-এর পর Accessibility event এলে অল্প debounce-এর সঙ্গে পরের observation হয়; event না এলে ছোট timeout fallback থাকে। ফলে প্রতিটি ধাপে অপ্রয়োজনীয় fixed delay জমে না। `wait` action শেষে সরাসরি নতুন observation নেওয়া হয়।
+- **Quiet completion:** উত্তর ডিফল্টে লেখা ও নোটিফিকেশনে থাকে; TTS চালু না থাকলে উত্তর শোনানোর জন্য অপেক্ষা করে microphone আটকে থাকে না। চালু করলে TTS শেষ হওয়া পর্যন্ত অপেক্ষা করে এবং ব্যর্থ হলে সেটিংস অনুযায়ী ফোনের TTS ব্যবহারের চেষ্টা করে।
 - **Fresh completion:** action চালানো মানেই কাজ শেষ বলা হয় না। পরের screen observation model-এ ফিরে যায়; model নতুন screen দেখে পরের ধাপ বা সংক্ষিপ্ত উত্তর দেয়।
 
 Desktop Freefall-এর continuous screen stream Android-এ সরাসরি রাখা হয়নি: পুরো display ক্রমাগত capture করলে privacy ও battery cost বেশি হয়। Android সংস্করণ Accessibility event এবং action-bound screenshot ব্যবহার করে; screenshot কেবল model visual প্রশ্ন করলে নেওয়া হয় এবং password/নিজস্ব screen বাদ দেওয়ার নিয়ম থাকে।
@@ -47,7 +50,7 @@ Desktop Freefall-এর continuous screen stream Android-এ সরাসরি 
 
 [Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। বর্তমান source v0.3.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
 
-**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, image routing ও speech audio format-এর unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না।
+**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, stream সম্পূর্ণ হওয়ার নিয়ম, local command matching, setting validation, image routing ও speech audio format-এর unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না।
 
 ## ফোনে শুরু করুন
 
@@ -60,11 +63,11 @@ Desktop Freefall-এর continuous screen stream Android-এ সরাসরি 
 
 উদাহরণ: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”, “Settings খুলে Wi-Fi পেজে যাও”, “এই ছবিতে কী লেখা আছে?”, “নিচে স্ক্রল করো”, “হোমে ফিরে যাও”।
 
-Android 12+ এ সমর্থিত engine ও ভাষা প্যাক থাকলে on-device recognition অগ্রাধিকার পায়; অন্য ক্ষেত্রে ফোনের default speech service অডিও তার সার্ভারে পাঠাতে পারে। ভাষা প্যাক না থাকলে অ্যাপের local-recognition preference বন্ধ করা যাবে। Cloud TTS ব্যর্থ হলে Settings-এর পছন্দ অনুযায়ী ফোনের TTS ব্যবহারের চেষ্টা করে এবং জানায়। ফোনের voice pack-এ বাংলা না থাকলে local fallback শোনা নাও যেতে পারে।
+Android 12+ এ সমর্থিত engine ও ভাষা প্যাক থাকলে on-device recognition অগ্রাধিকার পায়; অন্য ক্ষেত্রে ফোনের default speech service অডিও তার সার্ভারে পাঠাতে পারে। ভাষা প্যাক না থাকলে অ্যাপের local-recognition preference বন্ধ করা যাবে। **উত্তর কণ্ঠে বলুন** চালু থাকলে Cloud TTS ব্যর্থ হলে Settings-এর পছন্দ অনুযায়ী ফোনের TTS ব্যবহারের চেষ্টা করে এবং জানায়। ফোনের voice pack-এ বাংলা না থাকলে local fallback শোনা নাও যেতে পারে।
 
 ## তথ্য ও সীমা
 
-নির্দেশ, UI-এর লেখা ও app list main model configure থাকলে সেটি পায়। model ছাড়া local fast command কেবল ফোনে চলে। Visual প্রশ্নে screenshot মূল বা আলাদা vision provider পায়; TTS provider শুধু বলা উত্তরের লেখা পায়। Android password হিসেবে চিহ্নিত ফিল্ডের লেখা বাদ দেওয়া হয়, screenshot-এ তার অংশ ঢেকে দেওয়া হয়। UI tree-এর বাইরে দৃশ্যমান ব্যক্তিগত তথ্য ছবিতে থাকতে পারে। Hand Free-র নিজের settings screen-এর ছবি ও UI text পাঠানো হয় না।
+নির্দেশ, UI-এর লেখা ও app list main model configure থাকলে সেটি পায়। model ছাড়া local fast command কেবল ফোনে চলে। Visual প্রশ্নে screenshot মূল বা আলাদা vision provider পায়; TTS চালু থাকলে নির্বাচিত কণ্ঠের provider শুধু বলা উত্তর ও অনুমতির বাক্য পায়। Android password হিসেবে চিহ্নিত ফিল্ডের লেখা বাদ দেওয়া হয়, screenshot-এ তার অংশ ঢেকে দেওয়া হয়। UI tree-এর বাইরে দৃশ্যমান ব্যক্তিগত তথ্য ছবিতে থাকতে পারে। Hand Free-র নিজের settings screen-এর ছবি ও UI text পাঠানো হয় না।
 
 তিনটি সংযোগের তথ্য Android Keystore-এর AES-GCM key দিয়ে এনক্রিপ্ট করা থাকে; backup ও device transfer থেকে বাদ। Transcript ও screenshot মেমরিতে রাখা হয়; synthesized audio playback-এর জন্য app cache-এ অস্থায়ী ফাইল হয় ও playback শেষে মুছে যায়। নিজস্ব backend বা analytics নেই।
 

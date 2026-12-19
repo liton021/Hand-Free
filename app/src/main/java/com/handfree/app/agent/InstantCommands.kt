@@ -1,83 +1,75 @@
 package com.handfree.app.agent
 
-/**
- * Small, deterministic commands that never need a model round trip.
- *
- * These are intentionally exact phrases. A sentence such as "scroll down and
- * open YouTube" stays on the planner path so a short partial transcript cannot
- * perform only its first clause by accident.
- */
 data class InstantCommand(
     val action: DeviceAction,
-    val key: String,
     val repeat: Int = 1,
 )
 
+/** Match a complete request. Anything ambiguous stays with the planner. */
 object InstantCommands {
-    private val conjunction = Regex("\\b(and|then|into|to|with|for)\\b|এবং|তারপর|দিকে|দিয়ে|জন্য")
-    private val countWords = mapOf(
-        "one" to 1, "এক" to 1,
-        "two" to 2, "দুই" to 2,
-        "three" to 3, "তিন" to 3,
-        "four" to 4, "চার" to 4,
-        "five" to 5, "পাঁচ" to 5,
+    private val whitespace = Regex("\\s+")
+    private val address = Regex("^(?:hey hand free|hand free|হ্যান্ড ফ্রি)(?:,|\\s)+", RegexOption.IGNORE_CASE)
+    private val openApp = Regex(
+        "(?:open|খোলো|খুলো|খুলুন) (.{1,60})|(.{1,60}) (?:খোলো|খুলো|খুলুন)",
+        RegexOption.IGNORE_CASE,
     )
+    private val countWords = mapOf(
+        "one" to 1, "এক" to 1, "১" to 1,
+        "two" to 2, "দুই" to 2, "২" to 2,
+        "three" to 3, "তিন" to 3, "৩" to 3,
+        "four" to 4, "চার" to 4, "৪" to 4,
+        "five" to 5, "পাঁচ" to 5, "৫" to 5,
+    )
+    private val englishScroll = Regex(
+        "scroll (up|down)(?: ([1-5]|one|two|three|four|five)(?: (?:times?|steps?|notches?|lines?))?)?",
+    )
+    private val bengaliScroll = Regex(
+        "(?:(নিচে|নীচে|উপরে|ওপরে) স্ক্রল|স্ক্রল (নিচে|নীচে|উপরে|ওপরে))(?: করো| করুন| কর)?" +
+            "(?: (এক|দুই|তিন|চার|পাঁচ|[1-5১-৫])(?: (?:বার|ধাপ|লাইন))?)?",
+    )
+    private val earlyKinds = setOf("home", "back", "recents", "notifications")
 
-    fun match(raw: String): InstantCommand? {
-        if (raw.length > 100 || raw.contains('\n')) return null
-        var text = raw.lowercase().trim()
-            .trim('.', '!', '?', '।', ' ', '၊')
-            .replace(Regex("\\s+"), " ")
-        text = text.removePrefix("hey hand free ").removePrefix("hand free ")
-            .removePrefix("হ্যান্ড ফ্রি ").trim()
-        if (text.isBlank() || conjunction.containsMatchIn(text)) return null
+    fun match(raw: String, resolveApp: (String) -> String? = { null }): InstantCommand? {
+        if (raw.length > 100 || raw.any { it == '\n' || it == '\r' }) return null
+        val text = raw.trim().trimEnd('.', '!', '।').trim().replace(whitespace, " ")
+            .replaceFirst(address, "")
+        val normalized = text.lowercase()
 
-        fun global(kind: String, key: String, description: String) = InstantCommand(
-            DeviceAction(kind, description), key,
-        )
+        fun global(kind: String, description: String) = InstantCommand(DeviceAction(kind, description))
 
-        when (text) {
+        when (normalized) {
             "home", "go home", "home screen", "মূল স্ক্রিন", "মূল স্ক্রিনে যাও", "হোম", "হোমে যাও", "হোমে ফিরে যাও", "হোমে ফিরো" ->
-                return global("home", "home", "হোম স্ক্রিনে যাচ্ছি")
+                return global("home", "হোম স্ক্রিনে যাচ্ছি")
             "back", "go back", "previous page", "আগের পেজে যাও", "পেছনে যাও", "পিছনে যাও", "ফিরে যাও" ->
-                return global("back", "back", "আগের স্ক্রিনে ফিরছি")
+                return global("back", "আগের স্ক্রিনে ফিরছি")
             "recents", "recent apps", "recent applications", "সাম্প্রতিক অ্যাপ", "খোলা অ্যাপ দেখাও" ->
-                return global("recents", "recents", "সাম্প্রতিক অ্যাপ দেখাচ্ছি")
+                return global("recents", "সাম্প্রতিক অ্যাপ দেখাচ্ছি")
             "notifications", "open notifications", "নোটিফিকেশন", "নোটিফিকেশন দেখাও", "নোটিফিকেশন খুলুন" ->
-                return global("notifications", "notifications", "নোটিফিকেশন দেখাচ্ছি")
+                return global("notifications", "নোটিফিকেশন দেখাচ্ছি")
         }
 
-        val openName = when {
-            text.startsWith("open ") -> text.removePrefix("open ").trim()
-            text.startsWith("অ্যাপ খুলো ") -> text.removePrefix("অ্যাপ খুলো ").trim()
-            text.startsWith("অ্যাপ খুলুন ") -> text.removePrefix("অ্যাপ খুলুন ").trim()
-            text.startsWith("খুলো ") -> text.removePrefix("খুলো ").trim()
-            text.startsWith("খুলুন ") -> text.removePrefix("খুলুন ").trim()
-            else -> ""
-        }
-        if (openName.isNotBlank() && openName.length <= 60 && openName.split(' ').size <= 4 && !conjunction.containsMatchIn(openName)) {
-            return InstantCommand(DeviceAction("launch_app", "$openName খুলছি", appName = openName), "open-$openName")
+        englishScroll.matchEntire(normalized)?.let { return scroll(it.groupValues[1], it.groups[2]?.value) }
+        bengaliScroll.matchEntire(normalized)?.let {
+            return scroll(it.groups[1]?.value ?: it.groupValues[2], it.groups[3]?.value)
         }
 
-        val scrollWords = text.split(' ')
-        val direction = when {
-            scrollWords.any { it in setOf("down", "নিচে") } -> "down"
-            scrollWords.any { it in setOf("up", "উপরে") } -> "up"
-            else -> null
-        }
-        val scrollPhrase = text.startsWith("scroll ") || text.startsWith("স্ক্রল ") ||
-            text.startsWith("নিচে স্ক্রল") || text.startsWith("উপরে স্ক্রল")
-        if (scrollPhrase && direction != null && scrollWords.size <= 5) {
-            val count = scrollWords.firstNotNullOfOrNull { word -> countWords[word] ?: word.toIntOrNull() } ?: 1
-            if (count in 1..5) return InstantCommand(
-                DeviceAction("scroll", if (direction == "down") "নিচে স্ক্রল করছি" else "উপরে স্ক্রল করছি", direction = direction),
-                "scroll-$direction-$count",
-                count,
-            )
-        }
-        return null
+        val launch = openApp.matchEntire(text) ?: return null
+        val name = (launch.groups[1]?.value ?: launch.groupValues[2]).trim()
+        val resolvedName = name.removeSuffix(" অ্যাপ")
+        val packageName = resolveApp(resolvedName) ?: return null
+        return InstantCommand(DeviceAction("launch_app", "$name খুলছি", packageName = packageName))
     }
 
-    /** Only unambiguous global navigation starts before speech recognition finishes. */
-    fun canStartEarly(raw: String): Boolean = match(raw)?.key in setOf("home", "back", "recents", "notifications")
+    /** Only exact global navigation can skip the final speech result. */
+    fun canStartEarly(raw: String): Boolean = match(raw)?.action?.kind in earlyKinds
+
+    private fun scroll(word: String, countWord: String?): InstantCommand {
+        val down = word in setOf("down", "নিচে", "নীচে")
+        val direction = if (down) "down" else "up"
+        val count = countWord?.let { countWords[it] ?: it.singleOrNull()?.digitToIntOrNull() } ?: 1
+        return InstantCommand(
+            DeviceAction("scroll", if (down) "নিচে স্ক্রল করছি" else "উপরে স্ক্রল করছি", direction = direction),
+            count,
+        )
+    }
 }

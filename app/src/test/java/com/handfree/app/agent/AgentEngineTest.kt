@@ -45,6 +45,77 @@ class AgentEngineTest {
         assertTrue(requests[1].any { it.role == "tool" && it.content!!.contains("success=true") })
     }
 
+    @Test fun `streamed action is performed once and verified on a fresh observation`() = runTest {
+        val changed = screen.copy(nodes = listOf(ScreenNode(1, "Home screen")))
+        val device = FakeDevice(listOf(screen, changed))
+        val action = DeviceAction("tap", "সার্চ খুলছি", nodeId = 1)
+        val call = call(action)
+        var requests = 0
+        val deltas = mutableListOf<String>()
+        val model = object : StreamingAgentModel {
+            override suspend fun streamNext(
+                messages: List<ChatMessage>,
+                onText: (String) -> Unit,
+            ): ChatMessage {
+                if (requests++ == 0) {
+                    onText("খুলছি")
+                    return ChatMessage("assistant", toolCalls = listOf(call))
+                }
+                assertTrue(messages.last().content!!.contains("Home screen"))
+                onText("পেয়েছি।")
+                return ChatMessage("assistant", "পেয়েছি।")
+            }
+        }
+        assertEquals("পেয়েছি।", AgentEngine(model, device, { true }, {}, settleMillis = 0,
+            onAssistantDelta = { deltas += it }).run("সার্চ খোলো"))
+        assertEquals(listOf("খুলছি", "পেয়েছি।"), deltas)
+        assertEquals(1, device.actions.size)
+        assertEquals(2, device.observations)
+    }
+
+    @Test fun `event-based observation result is reused without another observe`() = runTest {
+        val changed = screen.copy(nodes = listOf(ScreenNode(1, "Results loaded")))
+        var observations = 0
+        var settled = 0
+        val device = object : DeviceController {
+            override suspend fun observe(): ScreenSnapshot {
+                observations++
+                return screen
+            }
+            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = ActionResult(true, "accepted")
+            override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long): ScreenSnapshot {
+                settled++
+                assertEquals(screen, previous)
+                return changed
+            }
+        }
+        var requests = 0
+        val model = AgentModel { messages ->
+            if (requests++ == 0) reply(DeviceAction("tap", "সার্চ খুলছি", nodeId = 1))
+            else {
+                assertTrue(messages.last().content!!.contains("Results loaded"))
+                ChatMessage("assistant", "পেয়েছি।")
+            }
+        }
+        assertEquals("পেয়েছি।", AgentEngine(model, device, { true }, {}, settleMillis = 10).run("সার্চ করো"))
+        assertEquals(1, observations)
+        assertEquals(1, settled)
+    }
+
+    @Test fun `incomplete streamed turn prevents device actions`() = runTest {
+        val device = FakeDevice(listOf(screen))
+        val model = object : StreamingAgentModel {
+            override suspend fun streamNext(messages: List<ChatMessage>, onText: (String) -> Unit): ChatMessage {
+                onText("শুরু")
+                throw ProviderException("incomplete")
+            }
+        }
+        assertTrue(runCatching {
+            AgentEngine(model, device, { true }, {}, settleMillis = 0).run("কাজ")
+        }.exceptionOrNull() is ProviderException)
+        assertTrue(device.actions.isEmpty())
+    }
+
     @Test fun `declining a sensitive action ends the task without a tap`() = runTest {
         val device = FakeDevice(listOf(screen.copy(nodes = listOf(ScreenNode(1, "Send", clickable = true)))))
         var approvals = 0

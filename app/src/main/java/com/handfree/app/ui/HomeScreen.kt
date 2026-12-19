@@ -67,6 +67,7 @@ import com.handfree.app.data.AppSettings
 import com.handfree.app.session.SessionEvent
 import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.SessionState
+import com.handfree.app.session.caption
 
 @Composable
 fun HomeScreen(
@@ -125,16 +126,16 @@ fun HomeScreen(
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                     VoiceDial(session.phase == SessionPhase.Listening, session.active)
                 }
-                 Text(session.partial.ifBlank { session.response.ifBlank {
-                     when {
-                        session.confirmation != null -> "কাজটি নিশ্চিত করতে হ্যাঁ অথবা না বলুন।"
-                        session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
-                        session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
-                        session.phase == SessionPhase.Speaking -> session.utterance
-                        session.active -> "${session.phase.label}…"
-                        else -> "যেমন: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”"
-                     }
-                 } }, color = if (session.partial.isNotBlank() || session.response.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
+                val caption = session.caption
+                Text(when {
+                    session.confirmation != null -> "কাজটি নিশ্চিত করতে হ্যাঁ অথবা না বলুন।"
+                    caption.isNotBlank() -> caption
+                    session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
+                    session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
+                    session.phase == SessionPhase.Speaking -> session.utterance
+                    session.active -> "${session.phase.label}…"
+                    else -> "যেমন: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”"
+                }, color = if (session.confirmation != null || caption.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
                     modifier = Modifier.padding(bottom = 24.dp))
             }
 
@@ -169,7 +170,7 @@ fun HomeScreen(
                 Text("শুরু করার প্রস্তুতি", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 12.dp))
                 Surface(color = Color.White, shape = RoundedCornerShape(20.dp)) {
                     Column {
-                        SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", if (settings.configured) "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে" else "কাজ, ভিশন ও কণ্ঠের API দিন", settings.configured, onSettings)
+                        SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", if (settings.configured) "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে" else "কাজ ও প্রয়োজন হলে ভিশন/কণ্ঠের API দিন", settings.configured, onSettings)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
                         SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি", if (accessibilityConnected) "Accessibility চালু আছে" else "Accessibility চালু করুন", accessibilityConnected, onAccessibility)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)

@@ -63,4 +63,15 @@ class AppSettingsTest {
         assertTrue(settings.configured)
         assertFalse(settings.copy(agent = settings.agent.copy(supportsVision = false)).configured)
     }
+
+    @Test fun `quiet replies are the default and do not require a speech key`() {
+        val settings = AppSettings(
+            agent = ModelConnection(apiKey = "agent-key"),
+            speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "", useAgentKey = false),
+        )
+        assertFalse(settings.speakReplies)
+        assertTrue(settings.configured)
+        assertFalse(settings.copy(speakReplies = true).configured)
+        assertTrue(settings.copy(speakReplies = true, speechMode = SpeechMode.Device).configured)
+    }
 }

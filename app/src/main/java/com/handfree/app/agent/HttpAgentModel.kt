@@ -1,18 +1,19 @@
 package com.handfree.app.agent
 
 import com.handfree.app.data.ApiProvider
+import java.util.TreeMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
-import java.util.TreeMap
 
 class HttpAgentModel(
     private val endpoint: String,
@@ -23,59 +24,83 @@ class HttpAgentModel(
 ) : StreamingAgentModel {
     private val http = ProviderHttp(client)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+    private val url = endpoint.trimEnd('/') + "/chat/completions"
+    private var streamingSupported = true
 
-    override suspend fun next(messages: List<ChatMessage>): ChatMessage {
-        val body = requestBody(messages, streaming = false)
-        val text = http.post(endpoint.trimEnd('/') + "/chat/completions", ApiProvider.OpenAiCompatible, apiKey, body).bytes.toString(Charsets.UTF_8)
-        try {
-            val message = json.parseToJsonElement(text).jsonObject["choices"]
-                ?.jsonArray?.firstOrNull()?.jsonObject?.get("message") ?: throw IllegalArgumentException("Missing message")
-            return json.decodeFromJsonElement(ChatMessage.serializer(), message).also { validate(it) }
-        } catch (_: IllegalArgumentException) {
-            throw ProviderException("AI-এর উত্তরটি tool calling format-এ নেই। অন্য model বা endpoint বেছে নিন।")
-        }
-    }
+    override suspend fun next(messages: List<ChatMessage>): ChatMessage = parseReply(
+        http.post(url, ApiProvider.OpenAiCompatible, apiKey, requestBody(messages, streaming = false)),
+    )
 
-    override suspend fun streamNext(
-        messages: List<ChatMessage>,
-        onText: (String) -> Unit,
-        onToolCall: suspend (ToolCall) -> Boolean,
-    ): ChatMessage {
+    override suspend fun streamNext(messages: List<ChatMessage>, onText: (String) -> Unit): ChatMessage {
+        if (!streamingSupported) return next(messages)
         val text = StringBuilder()
         val tools = TreeMap<Int, PartialTool>()
-        var sawData = false
-        http.stream(endpoint.trimEnd('/') + "/chat/completions", ApiProvider.OpenAiCompatible, apiKey,
-            requestBody(messages, streaming = true)) { data ->
-            sawData = true
-            val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@stream
-            val delta = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")?.jsonObject ?: return@stream
-            delta["content"]?.jsonPrimitive?.contentOrNull?.let { piece ->
-                text.append(piece)
-                onText(piece)
+        var finishReason: String? = null
+        val regularReply = try {
+            http.stream(url, ApiProvider.OpenAiCompatible, apiKey, requestBody(messages, streaming = true)) { data ->
+                if (data == "[DONE]") return@stream false
+                val root = json.parseToJsonElement(data).jsonObject
+                require("error" !in root)
+                val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@stream true
+                val delta = choice["delta"] as? JsonObject
+                delta?.get("content")?.jsonPrimitive?.contentOrNull?.let { piece ->
+                    text.append(piece)
+                    onText(piece)
+                }
+                delta?.get("tool_calls")?.jsonArray?.forEach { item ->
+                    val call = item.jsonObject
+                    val index = call["index"]?.jsonPrimitive?.intOrNull
+                    require(index != null && index in 0..7)
+                    val type = call["type"]?.jsonPrimitive?.contentOrNull
+                    require(type == null || type == "function")
+                    val partial = tools.getOrPut(index) { PartialTool() }
+                    call["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
+                        require(partial.id.isEmpty() || partial.id == it)
+                        partial.id = it
+                    }
+                    val function = call["function"] as? JsonObject
+                    function?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }?.let {
+                        require(partial.name.isEmpty() || partial.name == it)
+                        partial.name = it
+                    }
+                    function?.get("arguments")?.jsonPrimitive?.contentOrNull?.let { partial.arguments.append(it) }
+                }
+                finishReason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
+                finishReason == null
             }
-            delta["tool_calls"]?.jsonArray?.forEach { item ->
-                val call = item.jsonObject
-                val index = call["index"]?.jsonPrimitive?.intOrNull ?: 0
-                val partial = tools.getOrPut(index) { PartialTool() }
-                call["id"]?.jsonPrimitive?.contentOrNull?.let { partial.id = it }
-                val function = call["function"]?.jsonObject
-                function?.get("name")?.jsonPrimitive?.contentOrNull?.let { partial.name = it }
-                function?.get("arguments")?.jsonPrimitive?.contentOrNull?.let { partial.arguments.append(it) }
-                val args = partial.arguments.toString()
-            }
+        } catch (error: ProviderException) {
+            if (error.statusCode !in setOf(400, 405, 415, 422, 501)) throw error
+            return next(messages).also { streamingSupported = false }
+        } catch (_: IllegalArgumentException) {
+            throw invalidReply()
+        } catch (_: IllegalStateException) {
+            throw invalidReply()
         }
-        if (!sawData) return next(messages)
-        val calls = tools.values.mapIndexed { index, partial ->
-            ToolCall(partial.id.ifBlank { "stream_$index" }, function = ToolFunction(partial.name, partial.arguments.toString()))
+        if (regularReply != null) return parseReply(regularReply).also { streamingSupported = false }
+        if (finishReason !in setOf("stop", "tool_calls") || (finishReason == "tool_calls" && tools.isEmpty())) {
+            throw ProviderException("AI-এর উত্তর অসম্পূর্ণ। আবার নির্দেশ দিন।")
+        }
+        val calls = tools.values.map { partial ->
+            ToolCall(partial.id, function = ToolFunction(partial.name, partial.arguments.toString()))
         }.takeIf { it.isNotEmpty() }
-        if (calls?.size == 1) onToolCall(calls.single())
-        val result = ChatMessage("assistant", text.toString().ifBlank { null }, calls)
-        validate(result)
-        return result
+        return validate(ChatMessage("assistant", text.toString().ifBlank { null }, calls))
+    }
+
+    private fun parseReply(payload: ProviderPayload): ChatMessage = try {
+        val choice = json.parseToJsonElement(payload.bytes.toString(Charsets.UTF_8)).jsonObject["choices"]
+            ?.jsonArray?.firstOrNull()?.jsonObject ?: throw invalidReply()
+        val finish = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
+        if (finish != null && finish !in setOf("stop", "tool_calls")) throw invalidReply()
+        val message = choice["message"] ?: throw invalidReply()
+        validate(json.decodeFromJsonElement(ChatMessage.serializer(), message))
+    } catch (_: IllegalArgumentException) {
+        throw invalidReply()
+    } catch (_: IllegalStateException) {
+        throw invalidReply()
     }
 
     private fun requestBody(messages: List<ChatMessage>, streaming: Boolean): JsonObject {
-        val body = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+        val body = mutableMapOf<String, JsonElement>(
             "model" to JsonPrimitive(model),
             "messages" to JsonArray(messages.map { message ->
                 val fields = json.encodeToJsonElement(message).jsonObject.toMutableMap()
@@ -97,18 +122,20 @@ class HttpAgentModel(
         return JsonObject(body)
     }
 
-    private fun validate(message: ChatMessage) {
-        require(message.role == "assistant")
-        require(message.toolCalls.orEmpty().size <= 8)
-        require(message.toolCalls.orEmpty().all { call -> call.id.isNotBlank() })
-        require(message.toolCalls.orEmpty().map { call -> call.id }.distinct().size == message.toolCalls.orEmpty().size)
+    private fun validate(message: ChatMessage): ChatMessage {
+        val calls = message.toolCalls.orEmpty()
+        if (message.role != "assistant" || calls.size > 8 ||
+            calls.any { it.id.isBlank() || it.function.name.isBlank() || it.type != "function" } ||
+            calls.map { it.id }.distinct().size != calls.size) throw invalidReply()
+        return message
     }
+
+    private fun invalidReply() = ProviderException("AI-এর উত্তরটি tool calling format-এ নেই। অন্য model বা endpoint বেছে নিন।")
 
     private class PartialTool {
         var id = ""
         var name = ""
         val arguments = StringBuilder()
-        var attempted = false
     }
 
     companion object {
@@ -125,7 +152,6 @@ class HttpAgentModel(
                   "text":{"type":"string","description":"Replacement text for type_text. No passwords or submit/newline characters."},
                   "direction":{"type":"string","enum":["up","down","left","right"],"description":"For scroll: the direction of content to reveal."},
                   "package_name":{"type":"string","description":"For launch_app: exact package from the launchable-app list."},
-                  "app_name":{"type":"string","description":"For launch_app only: visible app label when package_name is unavailable."},
                   "start_x":{"type":"number","minimum":0.05,"maximum":0.95},
                   "start_y":{"type":"number","minimum":0.05,"maximum":0.95},
                   "end_x":{"type":"number","minimum":0.05,"maximum":0.95},

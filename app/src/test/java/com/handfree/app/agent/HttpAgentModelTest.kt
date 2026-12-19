@@ -1,6 +1,7 @@
 package com.handfree.app.agent
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,6 +30,48 @@ class HttpAgentModelTest {
         assertEquals("false", body["parallel_tool_calls"]!!.jsonPrimitive.content)
         assertEquals("perform_action", body["tools"]!!.jsonArray.first().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
         assertEquals("inspect_screen", body["tools"]!!.jsonArray.last().jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `streamed action is assembled and returned only after a complete provider turn`() = runBlocking {
+        val firstArgs = Json.encodeToString("""{"kind":"home",""")
+        val restArgs = Json.encodeToString("""description":"হোমে ফিরছি"}""")
+        val body = listOf(
+            """data: {"choices":[{"delta":{"content":"একটু "},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c-stream","type":"function","function":{"name":"perform_action","arguments":$firstArgs}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":$restArgs}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+            "data: [DONE]",
+        ).joinToString("\n\n", postfix = "\n\n")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+        val deltas = mutableListOf<String>()
+        val response = model().streamNext(listOf(ChatMessage("user", "হোমে যাও"))) { deltas += it }
+        assertEquals(listOf("একটু "), deltas)
+        assertEquals("একটু ", response.content)
+        val call = response.toolCalls!!.single()
+        assertEquals("c-stream", call.id)
+        assertEquals("home", Json.parseToJsonElement(call.function.arguments).jsonObject["kind"]!!.jsonPrimitive.content)
+        val request = server.takeRequest()
+        assertEquals("true", Json.parseToJsonElement(request.body.readUtf8()).jsonObject["stream"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `stream without a finish reason is rejected`() = runBlocking {
+        val arguments = Json.encodeToString("""{"kind":"home","description":"হোমে ফিরছি"}""")
+        val body = """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c-cut","function":{"name":"perform_action","arguments":$arguments}}]},"finish_reason":null}]}""" +
+            "\n\ndata: [DONE]\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+        assertTrue(runCatching {
+            model().streamNext(listOf(ChatMessage("user", "হোমে যাও")), {})
+        }.exceptionOrNull() is ProviderException)
+    }
+
+    @Test fun `streaming unsupported falls back to a regular chat completion`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("{}"))
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"ঠিক আছে"},"finish_reason":"stop"}]}"""))
+        val response = model().streamNext(listOf(ChatMessage("user", "হ্যালো")), {})
+        assertEquals("ঠিক আছে", response.content)
+        assertEquals("true", Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject["stream"]!!.jsonPrimitive.content)
+        val retry = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertFalse(retry.containsKey("stream"))
     }
 
     @Test fun `vision inputs use image_url content without leaking internal fields`() = runBlocking {
