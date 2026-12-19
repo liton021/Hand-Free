@@ -40,15 +40,21 @@ class AccessibilitySmokeTest {
         val info = automation.serviceInfo
         info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         automation.serviceInfo = info
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
         shell("settings put secure enabled_accessibility_services com.handfree.app/com.handfree.app.accessibility.HandFreeAccessibilityService")
         shell("settings put secure accessibility_enabled 1")
         waitFor("Accessibility service did not connect") { HandFreeAccessibilityService.current != null }
         instrumentation.runOnMainSync { SessionStore.begin() }
         context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitFor("Android Settings screen was not readable") {
-            val snapshot = capture()
-            snapshot.packageName == "com.android.settings" && snapshot.nodes.isNotEmpty()
+        var last: ScreenSnapshot? = null
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            last = capture()
+            if (last.packageName == "com.android.settings" && last.nodes.isNotEmpty()) return
+            SystemClock.sleep(150)
         }
+        fail("Android Settings screen was not readable: package=${last?.packageName}, nodes=${last?.nodes?.size}, note=${last?.note}")
     }
 
     @After fun disconnectService() {
