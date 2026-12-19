@@ -41,6 +41,11 @@ class AppSmokeTest {
         compose.onNodeWithText("gpt-4o-mini-tts").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("voice-name").performScrollTo()
         compose.onNodeWithText("alloy").assertIsDisplayed()
+        compose.onNodeWithTag("voice-engine-GeminiLive").performScrollTo().performClick()
+        compose.onNodeWithTag("live-model").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("live-voice").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("live-context").performScrollTo().assertIsDisplayed()
+        screenshot("live-settings")
     }
 
     private fun screenshot(name: String) {

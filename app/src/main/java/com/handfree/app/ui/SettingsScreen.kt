@@ -28,6 +28,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
     var role by remember { mutableStateOf(ModelRole.Agent) }
     var reveal by remember(role) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var liveContextText by remember { mutableStateOf(settings.liveContextTokens.toString()) }
     val profile = draft.connection(role)
     fun update(connection: ModelConnection) { draft = draft.withConnection(role, connection); error = null }
     BackHandler(onBack = onBack)
@@ -121,6 +122,37 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
             }
 
             HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Text("ভয়েস ইঞ্জিন", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(draft.voiceEngine == VoiceEngine.Classic, {
+                    draft = draft.copy(voiceEngine = VoiceEngine.Classic); error = null
+                }, label = { Text("আলাদা STT/TTS") }, modifier = Modifier.testTag("voice-engine-Classic"))
+                FilterChip(draft.voiceEngine == VoiceEngine.GeminiLive, {
+                    draft = draft.copy(voiceEngine = VoiceEngine.GeminiLive, voice = draft.voice.ifBlank { "Kore" })
+                    error = draft.liveConfigurationError()
+                }, label = { Text("Gemini Live") }, modifier = Modifier.testTag("voice-engine-GeminiLive"))
+            }
+            if (draft.voiceEngine == VoiceEngine.GeminiLive) {
+                Text("Gemini Live একই সেশনে কথা শোনে, স্ক্রিনের ফ্রেম দেখে ও কণ্ঠে উত্তর দেয়। তাই আলাদা ভিশন ও TTS সংযোগ লাগে না; কাজ ও উত্তর সংযোগে Google Gemini key ও default base URL লাগবে। উপরের ভিশন/কণ্ঠ ট্যাব ক্লাসিক মোডের জন্য।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+                OutlinedTextField(draft.liveModel, { draft = draft.copy(liveModel = it); error = null }, label = { Text("Live model ID") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-model"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
+                OutlinedTextField(draft.voice, { draft = draft.copy(voice = it); error = null }, label = { Text("Live voice") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-voice"),
+                    supportingText = { Text("যেমন Kore, Puck, Charon") })
+                OutlinedTextField(liveContextText, { value ->
+                    val digits = value.filter { it.isDigit() }.take(6)
+                    liveContextText = digits
+                    draft = draft.copy(liveContextTokens = digits.toIntOrNull() ?: 0)
+                    error = null
+                }, label = { Text("Context budget (tokens)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("live-context"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("80% এ পৌঁছালে ছোট summary নিয়ে নতুন Live সেশনে চলে যাবে। 5000–128000।") })
+                SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
+                    "চালু থাকলে Android 11+ এ শুধু স্ক্রিন বদলালে কম হারে স্ক্রিনশট Live মডেলে যায়; password অংশ ঢাকা থাকে ও নিজের স্ক্রিন বাদ যায়।",
+                    draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
+            }
+
+            HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             Text("কথা বলার ভাষা", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(draft.language == "bn-BD", { draft = draft.copy(language = "bn-BD") }, label = { Text("বাংলা") })
@@ -131,9 +163,17 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
             Text("সেশন চালুর পর অন্য অ্যাপে গেলেও ভাসমান আইকন ও notification থাকবে। আইকন সরানো, নতুন নির্দেশ শোনা, বিরতি ও থামানো যাবে।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
+                val liveError = draft.liveConfigurationError()
                 val invalid = ModelRole.entries.firstOrNull { draft.connection(it).formatError() != null }
-                if (invalid != null) { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
-                else error = onSave(draft)
+                when {
+                    liveError != null -> {
+                        error = liveError
+                        if (draft.agent.provider != ApiProvider.Google ||
+                            draft.agent.endpoint.trim().trimEnd('/') != ModelConnection.GOOGLE_ENDPOINT) role = ModelRole.Agent
+                    }
+                    invalid != null -> { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
+                    else -> error = onSave(draft)
+                }
             }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
                 Text("সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
             }

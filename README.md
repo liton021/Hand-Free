@@ -18,6 +18,19 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 
 ভিশনের **স্বয়ংক্রিয়** পদ্ধতিতে মূল মডেলের “ছবি বুঝতে পারে” সেটিং চালু থাকলে সেটিই screenshot পায়। সেটিং বন্ধ থাকলে সহায়ক vision মডেল ছবিটি দেখে মূল মডেলের নির্দিষ্ট প্রশ্নের উত্তর দেয়; মূল মডেল শুধু বর্ণনা পায়। **আলাদা মডেল** বেছে নিলে সব visual প্রশ্ন সহায়ক মডেলে যায়। **বন্ধ** রাখলে Accessibility tree দিয়েই কাজ করে। Google ডিফল্টে নিজের vision ব্যবহার করে, তাই আলাদা vision key প্রয়োজন হয় না।
 
+## Gemini Live ভয়েস মোড (পরীক্ষামূলক)
+
+Settings-এ **ভয়েস ইঞ্জিন → Gemini Live** বেছে নিলে আলাদা speech recognition, TTS ও vision helper না করে একটিই Gemini Live WebSocket সেশন ব্যবহার করা যায়। এই মোডে:
+
+- **কাজ ও উত্তর** সংযোগের Google Gemini provider, default base URL (`https://generativelanguage.googleapis.com/v1beta`) ও API key Live সেশনে ব্যবহৃত হয়। আলাদা ভিশন/কণ্ঠ key লাগে না; Live model ID (default `gemini-4-live`), কণ্ঠ (default `Kore`) ও context budget (default 65000 tokens) বদলানো যায়।
+- মাইক্রোফোনের 16 kHz PCM অডিও ধারাবাহিকভাবে Google Live সেশনে যায় এবং মডেলের 24 kHz কণ্ঠ অডিও ফোনে বাজে। কথা শোনা, উত্তর দেওয়া ও স্ক্রিন বোঝা একই সংযোগে হয়; "থামো" ও "বিরতি" ছাড়া নির্দেশ Live মডেলই বোঝে।
+- স্ক্রিনের ফ্রেম (Android 11+) কেবল সক্রিয় সেশনে, স্ক্রিন বদলালে এবং নিজের অ্যাপ বা locked screen বাদ দিয়ে ধীর হারে (প্রায় ১ সেকেন্ড অন্তর) JPEG হিসেবে পাঠানো হয়; screenshot-এ password অংশ ঢাকা থাকে। ফ্রেম বন্ধ থাকলে বা Android 8–10-এ `get_screen` tool দিয়ে শুধু Accessibility tree পড়া হয়।
+- Live মডেল `perform_action` (একবারে ঠিক একটি কাজ) ও `get_screen` tool ডাকতে পারে। প্রতিটি কাজের আগে অ্যাপ fresh observation ও local `ActionPolicy` যাচাই করে; password field বা system consent ব্লক থাকে এবং সংবেদনশীল কাজে হ্যাঁ/না চাওয়া হয়। ভাসমান প্যানেল/হোম স্ক্রিনের বোতাম অথবা "হ্যাঁ/না" বলে নিশ্চিত করা যায়।
+- Context budget-এর ৮০%-এ পৌঁছালে, server `goAway` পাঠালে বা inactivity/network-এ সংযোগ বন্ধ হলে সেশন নিজে থেকেই আবার শুরু হয়। আগের লক্ষ্য, চলমান অ্যাপ, সাম্প্রতিক কাজ ও কথোপকথন এবং অপেক্ষমাণ অনুমতি একটি সংক্ষিপ্ত handoff brief হিসেবে নতুন সেশনে যায়; অডিও রিপ্লে করা হয় না। Server-side context compression ও session resumption handle-ও চেষ্টা করা হয়।
+- বিরতি দিলে বা সেশন থামালে মাইক্রোফোন স্ট্রিম বন্ধ হয়, Live socket বন্ধ হয় এবং স্ক্রিন ফ্রেম পাঠানো বন্ধ থাকে। Live মোডে classic mode-এর local instant commands ও আলাদা cloud TTS ব্যবহার হয় না; configuration অসম্পূর্ণ থাকলে বা মডেল চালু না হলে আগের মতো local fast commands-এ ফিরে যায়।
+
+Live API-র মডেল নাম, কণ্ঠ ও feature support Google account/region অনুযায়ী বদলাতে পারে। CI-তে fake server/key দিয়ে protocol, handoff memory ও rotation policy শুধু unit test হয়; আসল Gemini Live key দিয়ে অডিও, echo cancellation/barge-in, frame bandwidth ও দীর্ঘ সেশন ফোনে যাচাই করতে হবে।
+
 ## অন্য অ্যাপে কাজ ও কথা বলা
 
 - বাংলা বা ইংরেজিতে বলুন; মূল মডেল উত্তর ও কাজের ধাপ ঠিক করবে।
@@ -50,7 +63,7 @@ Desktop Freefall-এর continuous screen stream Android-এ সরাসরি 
 
 [Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। বর্তমান source v0.3.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
 
-**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, stream সম্পূর্ণ হওয়ার নিয়ম, local command matching, setting validation, image routing ও speech audio format-এর unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না।
+**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, Live voice settings, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, stream সম্পূর্ণ হওয়ার নিয়ম, local command matching, setting validation, image routing, speech audio format ও Live WebSocket protocol/handoff memory-র unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না এবং আসল Gemini Live সেশন চালায় না।
 
 ## ফোনে শুরু করুন
 
@@ -73,6 +86,6 @@ Android 12+ এ সমর্থিত engine ও ভাষা প্যাক �
 
 এটি প্রাথমিক agent implementation। Wake word, একই সঙ্গে বলা ও শোনা, lock-screen unlock বা সব অ্যাপে সফলতার নিশ্চয়তা নেই। ছবি বুঝতে পারলেও সব Canvas/game UI নির্ভুলভাবে নিয়ন্ত্রণ করা নাও যেতে পারে। Screen-change validation UI tree ও display dimensions-এর ভিত্তিতে হয়; একই tree-এর ভেতরে কেবল pixels বদলালে তা আলাদাভাবে ধরা নাও পড়তে পারে। Confirmation model flag ও label heuristic ব্যবহার করে, তাই সব গুরুত্বপূর্ণ কাজ বা ভাষা শনাক্ত করার নিশ্চয়তা দেয় না।
 
-ফোনের আসল microphone, নির্বাচিত Google/OpenAI key দিয়ে live model/vision/TTS এবং দীর্ঘ background session বাস্তব ডিভাইসে যাচাই করতে হবে। Android 8–10-এ screenshot vision নেই। Root, shell execution, password entry বা Android permission auto-grant tool নেই।
+ফোনের আসল microphone, নির্বাচিত Google/OpenAI key দিয়ে live model/vision/TTS এবং দীর্ঘ background session বাস্তব ডিভাইসে যাচাই করতে হবে। Live মোডে microphone audio ও screen frame সরাসরি Google Live সেশনে যায়; network latency, echo cancellation, screen-frame data খরচ ও দীর্ঘ সেশন ফোন/OEM-নির্ভর। Android 8–10-এ screenshot vision নেই। Root, shell execution, password entry বা Android permission auto-grant tool নেই।
 
 ইন্টারফেসের সিদ্ধান্ত [docs/design.md](docs/design.md)-এ আছে।

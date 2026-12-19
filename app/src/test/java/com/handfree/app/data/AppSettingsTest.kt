@@ -74,4 +74,23 @@ class AppSettingsTest {
         assertFalse(settings.copy(speakReplies = true).configured)
         assertTrue(settings.copy(speakReplies = true, speechMode = SpeechMode.Device).configured)
     }
+
+    @Test fun `Live voice validates Google-only settings and skips classic speech and vision roles`() {
+        val settings = AppSettings(
+            agent = ModelConnection(apiKey = "agent-key"),
+            speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "", useAgentKey = false),
+            vision = ModelConnection.defaults(ModelRole.Vision).copy(apiKey = "", useAgentKey = false),
+            voiceEngine = VoiceEngine.GeminiLive,
+        )
+        assertTrue(settings.configurationError(), settings.configured)
+        assertFalse(settings.copy(agent = settings.agent.copy(
+            provider = ApiProvider.OpenAiCompatible,
+            endpoint = ModelConnection.OPENAI_ENDPOINT,
+        )).configured)
+        assertFalse(settings.copy(agent = settings.agent.copy(endpoint = "https://proxy.example.com/v1beta")).configured)
+        assertFalse(settings.copy(liveModel = "bad model").configured)
+        assertFalse(settings.copy(liveContextTokens = 1000).configured)
+        assertFalse(settings.copy(voice = " ").configured)
+        assertTrue(settings.copy(liveContextTokens = 128_000, liveSummaryTokens = 16_000).configured)
+    }
 }

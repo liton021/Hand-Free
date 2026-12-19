@@ -1,0 +1,261 @@
+package com.handfree.app.agent
+
+import java.util.Base64
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+data class LiveFunctionCall(val id: String, val name: String, val arguments: JsonObject)
+
+data class LiveAudioChunk(val bytes: ByteArray, val mimeType: String)
+
+data class LiveUsage(
+    val promptTokens: Int = 0,
+    val responseTokens: Int = 0,
+    val totalTokens: Int = 0,
+)
+
+data class LiveToolResult(val id: String, val name: String, val result: String)
+
+data class LiveServerMessage(
+    val setupComplete: Boolean = false,
+    val audio: List<LiveAudioChunk> = emptyList(),
+    val inputTranscription: String? = null,
+    val interimInputTranscription: String? = null,
+    val outputTranscription: String? = null,
+    val interrupted: Boolean = false,
+    val generationComplete: Boolean = false,
+    val turnComplete: Boolean = false,
+    val waitingForInput: Boolean = false,
+    val toolCalls: List<LiveFunctionCall> = emptyList(),
+    val cancelledToolIds: List<String> = emptyList(),
+    val goAwayTimeLeft: String? = null,
+    val resumptionHandle: String? = null,
+    val resumable: Boolean? = null,
+    val usage: LiveUsage? = null,
+    val voiceActivity: String? = null,
+    val error: String? = null,
+)
+
+/** Pure protocol adapter for Gemini Live BidiGenerateContent over WebSocket. */
+object LiveProtocol {
+    const val AUDIO_INPUT_MIME = "audio/pcm;rate=16000"
+    const val AUDIO_OUTPUT_MIME = "audio/pcm;rate=24000"
+    const val VIDEO_MIME = "image/jpeg"
+
+    private val performAction: JsonObject = HttpAgentModel.TOOLS
+        .map { it.jsonObject }
+        .first { it["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull == "perform_action" }
+        .getValue("function").jsonObject
+
+    private val getScreen = buildJsonObject {
+        put("name", "get_screen")
+        put("description", "Read the current Android Accessibility tree, including node IDs, app package and launchable apps. Call before tapping, typing or scrolling when node IDs are needed, or when the screen cannot be identified from the live frames.")
+        put("behavior", "BLOCKING")
+        putJsonObject("parametersJsonSchema") {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("reason") {
+                    put("type", "string")
+                    put("description", "Briefly state what screen information is needed.")
+                }
+            }
+            put("additionalProperties", false)
+        }
+    }
+
+    private val performActionParameters: JsonObject = run {
+        val parameters = performAction.getValue("parameters").jsonObject
+        val properties = parameters.getValue("properties").jsonObject
+        fun updated(name: String, description: String): JsonObject =
+            JsonObject(properties.getValue(name).jsonObject + ("description" to JsonPrimitive(description)))
+        val liveProperties = JsonObject(properties + mapOf<String, JsonElement>(
+            "x" to updated("x", "For tap_point only: normalized full-screen x; requires the current frame or a fresh get_screen result and user confirmation."),
+            "y" to updated("y", "For tap_point only: normalized full-screen y."),
+        ))
+        JsonObject(parameters + ("properties" to liveProperties))
+    }
+
+    private val defaultTools: JsonArray = buildJsonArray {
+        add(buildJsonObject {
+            put("name", "perform_action")
+            put("description", "Perform exactly one Android action using the latest observation. Wait for its fresh observation result before the next action.")
+            put("behavior", "BLOCKING")
+            put("parametersJsonSchema", performActionParameters)
+        })
+        add(getScreen)
+    }
+
+    fun setup(
+        model: String,
+        systemPrompt: String,
+        voice: String,
+        contextTokens: Int,
+        summaryTokens: Int = 8_000,
+        resumptionHandle: String? = null,
+    ): JsonObject {
+        val budget = contextTokens.coerceIn(5_000, 128_000)
+        val trigger = (budget * 80 / 100).coerceIn(5_000, 128_000)
+        val target = summaryTokens.coerceIn(1_000, 16_000)
+            .coerceAtMost((trigger - 1_000).coerceAtLeast(1_000))
+        return buildJsonObject {
+            putJsonObject("setup") {
+                put("model", "models/${model.trim().removePrefix("models/")}")
+                putJsonObject("generationConfig") {
+                    putJsonArray("responseModalities") { add("AUDIO") }
+                    putJsonObject("speechConfig") {
+                        putJsonObject("voiceConfig") {
+                            putJsonObject("prebuiltVoiceConfig") { put("voiceName", voice) }
+                        }
+                    }
+                }
+                putJsonObject("systemInstruction") {
+                    putJsonArray("parts") { add(buildJsonObject { put("text", systemPrompt) }) }
+                }
+                putJsonArray("tools") {
+                    add(buildJsonObject { put("functionDeclarations", defaultTools) })
+                }
+                putJsonObject("realtimeInputConfig") {
+                    putJsonObject("automaticActivityDetection") {
+                        put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                        put("prefixPaddingMs", 120)
+                        put("silenceDurationMs", 450)
+                    }
+                    put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
+                }
+                putJsonObject("inputAudioTranscription") { }
+                putJsonObject("outputAudioTranscription") { }
+                putJsonObject("contextWindowCompression") {
+                    put("triggerTokens", trigger.toString())
+                    putJsonObject("slidingWindow") { put("targetTokens", target.toString()) }
+                }
+                putJsonObject("sessionResumption") {
+                    resumptionHandle?.takeIf { it.isNotBlank() }?.let { put("handle", it) }
+                }
+            }
+        }
+    }
+
+    fun realtimeAudio(bytes: ByteArray): JsonObject = buildJsonObject {
+        putJsonObject("realtimeInput") {
+            putJsonObject("audio") {
+                put("data", Base64.getEncoder().encodeToString(bytes))
+                put("mimeType", AUDIO_INPUT_MIME)
+            }
+        }
+    }
+
+    fun realtimeAudioEnd(): JsonObject = buildJsonObject {
+        putJsonObject("realtimeInput") { put("audioStreamEnd", true) }
+    }
+
+    fun realtimeVideo(jpeg: ByteArray): JsonObject = buildJsonObject {
+        putJsonObject("realtimeInput") {
+            putJsonObject("video") {
+                put("data", Base64.getEncoder().encodeToString(jpeg))
+                put("mimeType", VIDEO_MIME)
+            }
+        }
+    }
+
+    fun toolResponse(responses: List<LiveToolResult>): JsonObject = buildJsonObject {
+        putJsonObject("toolResponse") {
+            putJsonArray("functionResponses") {
+                responses.forEach { response ->
+                    add(buildJsonObject {
+                        if (response.id.isNotBlank()) put("id", response.id)
+                        put("name", response.name)
+                        putJsonObject("response") { put("result", response.result) }
+                    })
+                }
+            }
+        }
+    }
+
+    fun parse(raw: String): LiveServerMessage {
+        val root = Json.parseToJsonElement(raw).jsonObject
+        val server = root["serverContent"] as? JsonObject
+        val audio = mutableListOf<LiveAudioChunk>()
+        val parts = (server?.get("modelTurn") as? JsonObject)?.get("parts") as? JsonArray
+        parts.orEmpty().forEach { element ->
+            val part = element as? JsonObject ?: return@forEach
+            val inline = (part["inlineData"] ?: part["inline_data"]) as? JsonObject ?: return@forEach
+            val data = inline["data"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val mime = (inline["mimeType"] ?: inline["mime_type"])?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: AUDIO_OUTPUT_MIME
+            if (!mime.startsWith("audio/")) return@forEach
+            val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) audio += LiveAudioChunk(bytes, mime)
+        }
+        val toolCalls = (root["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray?.toList().orEmpty().mapNotNull { element ->
+            val call = element as? JsonObject ?: return@mapNotNull null
+            val name = call["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val id = call["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val args = call["args"] as? JsonObject ?: JsonObject(emptyMap())
+            LiveFunctionCall(id, name, args)
+        }
+        val cancelled = (root["toolCallCancellation"] as? JsonObject)?.get("ids")?.jsonArray?.mapNotNull {
+            it.jsonPrimitive.contentOrNull?.takeIf { value -> value.isNotBlank() }
+        }.orEmpty()
+        val update = root["sessionResumptionUpdate"] as? JsonObject
+        val usage = (root["usageMetadata"] as? JsonObject)?.let { meta ->
+            val prompt = meta.intValue("promptTokenCount")
+            val response = meta.intValue("responseTokenCount")
+            val total = meta.intValue("totalTokenCount").takeIf { it > 0 } ?: (prompt + response)
+            LiveUsage(
+                promptTokens = prompt,
+                responseTokens = response,
+                totalTokens = total,
+            )
+        }
+        val error = when (val value = root["error"]) {
+            null -> null
+            is JsonObject -> {
+                val status = value["status"]?.jsonPrimitive?.contentOrNull
+                if (status.isNullOrBlank()) "Live সেবা একটি ত্রুটি পাঠিয়েছে।" else "Live সেবা ত্রুটি পাঠিয়েছে ($status)।"
+            }
+            else -> "Live সেবা একটি ত্রুটি পাঠিয়েছে।"
+        }
+        return LiveServerMessage(
+            setupComplete = root["setupComplete"] != null,
+            audio = audio,
+            inputTranscription = server?.get("inputTranscription")?.textValue(),
+            interimInputTranscription = server?.get("interimInputTranscription")?.textValue(),
+            outputTranscription = server?.get("outputTranscription")?.textValue(),
+            interrupted = server?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true,
+            generationComplete = server?.get("generationComplete")?.jsonPrimitive?.booleanOrNull == true,
+            turnComplete = server?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true,
+            waitingForInput = server?.get("waitingForInput")?.jsonPrimitive?.booleanOrNull == true,
+            toolCalls = toolCalls,
+            cancelledToolIds = cancelled,
+            goAwayTimeLeft = (root["goAway"] as? JsonObject)?.get("timeLeft")?.jsonPrimitive?.contentOrNull,
+            resumptionHandle = update?.get("newHandle")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+            resumable = update?.get("resumable")?.jsonPrimitive?.booleanOrNull,
+            usage = usage,
+            voiceActivity = (root["voiceActivity"] as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull,
+            error = error,
+        )
+    }
+
+    private fun JsonObject.intValue(name: String): Int {
+        val value = get(name) ?: return 0
+        return value.jsonPrimitive.intOrNull ?: value.jsonPrimitive.contentOrNull?.toIntOrNull() ?: 0
+    }
+
+    private fun JsonElement.textValue(): String? =
+        (this as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+}

@@ -26,6 +26,9 @@ enum class VisionMode { Automatic, Separate, Off }
 enum class SpeechMode { Cloud, Device }
 
 @Serializable
+enum class VoiceEngine { Classic, GeminiLive }
+
+@Serializable
 data class ModelConnection(
     val provider: ApiProvider = ApiProvider.Google,
     val endpoint: String = GOOGLE_ENDPOINT,
@@ -80,6 +83,11 @@ data class AppSettings(
     val preferOnDevice: Boolean = true,
     val disclosureAccepted: Boolean = false,
     val speakReplies: Boolean = false,
+    val voiceEngine: VoiceEngine = VoiceEngine.Classic,
+    val liveModel: String = "gemini-4-live",
+    val liveContextTokens: Int = 65_000,
+    val liveSummaryTokens: Int = 8_000,
+    val liveScreenFrames: Boolean = true,
 ) {
     val configured: Boolean get() = configurationError() == null
     val usesVisionHelper: Boolean get() = visionMode == VisionMode.Separate || (visionMode == VisionMode.Automatic && !agent.supportsVision)
@@ -106,9 +114,24 @@ data class AppSettings(
         return profile.copy(apiKey = agent.apiKey)
     }
 
+    fun liveConfigurationError(): String? {
+        if (voiceEngine != VoiceEngine.GeminiLive) return null
+        if (agent.provider != ApiProvider.Google || agent.endpoint.trim().trimEnd('/') != ModelConnection.GOOGLE_ENDPOINT) {
+            return "লাইভ ভয়েসের জন্য কাজ ও উত্তর সংযোগ Google Gemini ও default base URL দিন।"
+        }
+        val model = liveModel.trim().removePrefix("models/")
+        if (model.isBlank()) return "Live model ID দিন।"
+        if (!Regex("[a-zA-Z0-9_.-]+").matches(model)) return "Live model ID-তে শুধু অক্ষর, সংখ্যা, _, ., - দিন।"
+        if (liveContextTokens !in 5_000..128_000) return "Live context সীমা 5000 থেকে 128000-এর মধ্যে দিন।"
+        if (liveSummaryTokens !in 1_000..16_000) return "Live summary সীমা 1000 থেকে 16000-এর মধ্যে দিন।"
+        if (voice.isBlank() || voice.any { it.isISOControl() }) return "কণ্ঠ: Live voice name দিন।"
+        return null
+    }
+
     fun configurationError(): String? {
         for (role in ModelRole.entries) {
             val connection = connection(role)
+            if (voiceEngine == VoiceEngine.GeminiLive && role != ModelRole.Agent) continue
             if (role != ModelRole.Agent && connection.useAgentKey && !canShareAgentKey(connection)) {
                 return "${role.label}: ভিন্ন সেবা বা URL-এর জন্য আলাদা API key দিন।"
             }
@@ -117,6 +140,7 @@ data class AppSettings(
             connection.formatError()?.let { return "${role.label}: $it" }
             if (resolved(role).apiKey.isBlank()) return "${role.label}: API key দিন।"
         }
+        if (voiceEngine == VoiceEngine.GeminiLive) return liveConfigurationError()
         if (speakReplies && speechMode == SpeechMode.Cloud && voice.isBlank()) return "কণ্ঠ: voice name দিন।"
         return null
     }
@@ -147,11 +171,15 @@ class SettingsStore(context: Context) {
 
     fun save(settings: AppSettings) {
         ModelRole.entries.forEach { require(settings.connection(it).formatError() == null) }
+        settings.liveConfigurationError()?.let { require(false) { it } }
         val cleaned = ModelRole.entries.fold(settings) { current, role ->
             val connection = current.connection(role)
             val model = if (connection.provider == ApiProvider.Google) connection.model.trim().removePrefix("models/") else connection.model.trim()
             current.withConnection(role, connection.copy(endpoint = connection.endpoint.trim().trimEnd('/'), model = model, apiKey = connection.apiKey.trim()))
-        }
+        }.copy(
+            liveModel = settings.liveModel.trim().removePrefix("models/"),
+            voice = settings.voice.trim(),
+        )
         val encrypted = encrypt(json.encodeToString(cleaned))
         check(prefs.edit().putString("configuration_v2", encrypted)
             .remove("endpoint").remove("model").remove("api_key").remove("disclosure").commit()) { "সেটিংস সেভ করা যায়নি।" }

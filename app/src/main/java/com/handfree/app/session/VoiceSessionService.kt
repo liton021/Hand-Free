@@ -21,6 +21,7 @@ import com.handfree.app.agent.*
 import com.handfree.app.data.ModelRole
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.data.SpeechMode
+import com.handfree.app.data.VoiceEngine
 import com.handfree.app.voice.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
@@ -88,6 +89,10 @@ class VoiceSessionService : Service() {
         check(settings.disclosureAccepted) { "সেশন ব্যবহারের আগে তথ্য পাঠানোর সম্মতি দিন।" }
         check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
         val configurationError = settings.configurationError()
+        if (configurationError == null && settings.voiceEngine == VoiceEngine.GeminiLive) {
+            GeminiLiveSession(settings, AccessibilityDevice()).run()
+            return
+        }
         speakReplies = settings.speakReplies
         input = VoiceInput(this, settings.language, settings.preferOnDevice)
         output = if (configurationError == null && speakReplies && settings.speechMode == SpeechMode.Cloud) {
