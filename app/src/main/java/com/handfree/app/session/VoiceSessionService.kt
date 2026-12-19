@@ -99,7 +99,7 @@ class VoiceSessionService : Service() {
         }, inspector = ScreenInspector { question, screen ->
             SessionStore.event("action", "স্ক্রিন দেখছি: $question")
             inspector.inspect(question, screen)
-        })
+        }, onAssistantDelta = SessionStore::responseDelta)
         // The microphone service stays visible across apps until the user ends it.
         // Silence pauses recognition; the bubble can restart it without opening the activity.
         var paused = false
@@ -109,7 +109,7 @@ class VoiceSessionService : Service() {
                 if (SessionStore.controls.receive() == SessionControl.Pause) continue
                 paused = false
             }
-            when (runTurn(engine)) {
+            when (runTurn(engine, device)) {
                 TurnResult.Stop -> return
                 TurnResult.Pause -> paused = true
                 TurnResult.Continue, TurnResult.Listen -> Unit
@@ -119,13 +119,21 @@ class VoiceSessionService : Service() {
 
     private enum class TurnResult { Continue, Pause, Stop, Listen }
 
-    private suspend fun runTurn(engine: AgentEngine): TurnResult = coroutineScope {
+    private suspend fun runTurn(engine: AgentEngine, device: DeviceController): TurnResult = coroutineScope {
         val turn = async {
             SessionStore.phase(SessionPhase.Listening)
+            SessionStore.clearResponse()
             val command = listen() ?: return@async TurnResult.Pause
             if (VoiceCommands.isStop(command)) return@async TurnResult.Stop
             if (VoiceCommands.isPause(command)) return@async TurnResult.Pause
             SessionStore.event("user", command)
+            InstantCommands.match(command)?.let { instant ->
+                SessionStore.phase(SessionPhase.Acting)
+                SessionStore.event("action", instant.action.description)
+                val result = runInstant(device, instant)
+                SessionStore.event("assistant", result)
+                return@async TurnResult.Continue
+            }
             val answer = try { engine.run(command) }
             catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
@@ -143,6 +151,28 @@ class VoiceSessionService : Service() {
                 }
             }
         } finally { withContext(NonCancellable) { turn.cancelAndJoin() } }
+    }
+
+    /** Deterministic actions avoid a model/network round trip for common commands. */
+    private suspend fun runInstant(device: DeviceController, command: InstantCommand): String {
+        repeat(command.repeat) { index ->
+            currentCoroutineContext().ensureActive()
+            val screen = device.observe()
+            when (ActionPolicy.decide(command.action, screen)) {
+                ActionDecision.Block -> return "এই দ্রুত কাজটি নিরাপত্তার কারণে চালানো যায়নি।"
+                ActionDecision.Confirm -> if (!confirm(command.action.description)) return "কাজটি বাতিল করেছি।"
+                ActionDecision.Allow -> Unit
+            }
+            val result = device.execute(command.action, screen)
+            if (!result.success) return result.message
+            if (command.repeat > 1 && index + 1 < command.repeat) device.waitAfterAction(80)
+        }
+        return when {
+            command.key.startsWith("scroll") -> "স্ক্রল করেছি।"
+            command.key == "home" -> "হোমে গিয়েছি।"
+            command.key == "back" -> "পেছনে ফিরেছি।"
+            else -> "হয়ে গেছে।"
+        }
     }
 
     private suspend fun listen(attempts: Int = 3): String? {
@@ -199,7 +229,7 @@ class VoiceSessionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Hand Free · ${state.phase.label}")
-            .setContentText(state.utterance.ifBlank { state.partial }.ifBlank { "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
+            .setContentText(state.utterance.ifBlank { state.response }.ifBlank { state.partial }.ifBlank { "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))
             .addAction(R.drawable.ic_notification, "বিরতি", control(PAUSE, 3))

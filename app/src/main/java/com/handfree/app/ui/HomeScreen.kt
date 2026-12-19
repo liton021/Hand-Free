@@ -121,16 +121,16 @@ fun HomeScreen(
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                     VoiceDial(session.phase == SessionPhase.Listening, session.active)
                 }
-                Text(session.partial.ifBlank {
-                    when {
+                 Text(session.partial.ifBlank { session.response.ifBlank {
+                     when {
                         session.confirmation != null -> "কাজটি নিশ্চিত করতে হ্যাঁ অথবা না বলুন।"
                         session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
                         session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
                         session.phase == SessionPhase.Speaking -> session.utterance
                         session.active -> "${session.phase.label}…"
                         else -> "যেমন: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”"
-                    }
-                }, color = if (session.partial.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
+                     }
+                 } }, color = if (session.partial.isNotBlank() || session.response.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
                     modifier = Modifier.padding(bottom = 24.dp))
             }
 

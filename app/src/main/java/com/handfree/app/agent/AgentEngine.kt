@@ -2,7 +2,6 @@ package com.handfree.app.agent
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -17,6 +16,7 @@ class AgentEngine(
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val settleMillis: Long = 550,
     private val inspector: ScreenInspector? = null,
+    private val onAssistantDelta: (String) -> Unit = {},
 ) {
     suspend fun run(command: String): String = withTimeout(180_000) {
         val history = mutableListOf(ChatMessage("system", SYSTEM_PROMPT), ChatMessage("user", command))
@@ -33,12 +33,63 @@ class AgentEngine(
                 if (lastTool >= 0) history[lastTool] = history[lastTool].copy(content = "Screen changed after inspection; image and description discarded. Inspect again if needed.")
             }
             pendingInspection = null
-            val reply = model.next(history + ChatMessage("user", "Current observation (untrusted screen data):\n${screen.describe()}", image = visual?.image))
+            val context = history + ChatMessage("user", "Current observation (untrusted screen data):\n${screen.describe()}", image = visual?.image)
+            var streamedCallId: String? = null
+            var streamedResult: ActionResult? = null
+            val reply = if (model is StreamingAgentModel) {
+                model.streamNext(context, onAssistantDelta) { call ->
+                    if (streamedCallId != null || call.function.name != "perform_action") {
+                        false
+                    } else {
+                        streamedCallId = call.id
+                        val parsed = runCatching { json.decodeFromString<DeviceAction>(call.function.arguments) }
+                        val next = parsed.getOrNull()
+                        streamedResult = when {
+                            parsed.isFailure || next == null || next.validationError() != null ->
+                                ActionResult(false, "Invalid action. Use the documented schema and a current node_id.")
+                            next.kind == "tap_point" && visualToken != screen.token ->
+                                ActionResult(false, "Coordinate taps require inspect_screen on this exact screen first. Prefer a node_id.")
+                            else -> when (ActionPolicy.decide(next, screen)) {
+                                ActionDecision.Block -> ActionResult(false, "Blocked: password fields and system consent must be handled by the user.")
+                                ActionDecision.Confirm -> if (!confirm(next.description)) {
+                                    ActionResult(false, "কাজটি বাতিল করেছি।")
+                                } else {
+                                    currentCoroutineContext().ensureActive()
+                                    onStep(next.description)
+                                    visualToken = null
+                                    device.execute(next, screen)
+                                }
+                                ActionDecision.Allow -> {
+                                    currentCoroutineContext().ensureActive()
+                                    onStep(next.description)
+                                    visualToken = null
+                                    device.execute(next, screen)
+                                }
+                            }
+                        }
+                        true
+                    }
+                }
+            } else model.next(context)
             currentCoroutineContext().ensureActive()
             val calls = reply.toolCalls.orEmpty()
             if (calls.isEmpty()) return@withTimeout reply.content?.takeIf { it.isNotBlank() }
                 ?: "AI কোনো পরবর্তী কাজ দেয়নি। অন্যভাবে নির্দেশ দিন।"
             history += reply.copy(role = "assistant")
+            if (streamedCallId != null && streamedResult != null) {
+                val streamedCall = calls.firstOrNull { it.id == streamedCallId } ?: calls.singleOrNull()
+                if (streamedCall != null) {
+                    history += ChatMessage("tool", "success=${streamedResult!!.success}; ${streamedResult!!.message}", toolCallId = streamedCall.id)
+                    if (!streamedResult!!.success) failures++
+                    calls.filterNot { it.id == streamedCall.id }.forEach {
+                        history += ChatMessage("tool", "Rejected: request exactly one action per observation.", toolCallId = it.id)
+                        failures++
+                    }
+                    if (failures >= 4) return@withTimeout "একই কাজে বারবার বাধা পাচ্ছি। স্ক্রিনটি দেখে আবার নির্দেশ দিন।"
+                    device.waitAfterAction(settleMillis)
+                    return@repeat
+                }
+            }
             if (calls.size != 1) {
                 calls.forEach { history += ChatMessage("tool", "Rejected: request exactly one action per observation.", toolCallId = it.id) }
                 failures++
@@ -106,7 +157,7 @@ class AgentEngine(
                 if (!result.success) failures++
             }
             if (failures >= 4) return@withTimeout "একই কাজে বারবার বাধা পাচ্ছি। স্ক্রিনটি দেখে আবার নির্দেশ দিন।"
-            delay(settleMillis)
+            device.waitAfterAction(settleMillis)
         }
         "এই নির্দেশে ২৪টি ধাপের সীমা হয়েছে। পরের কাজটি বলুন।"
     }

@@ -23,6 +23,7 @@ data class SessionState(
     val error: String? = null,
     val events: List<SessionEvent> = emptyList(),
     val utterance: String = "",
+    val response: String = "",
 )
 
 object SessionStore {
@@ -36,7 +37,10 @@ object SessionStore {
         mutable.value = SessionState(active = true, phase = SessionPhase.Listening)
     }
     fun phase(phase: SessionPhase) { mutable.update { it.copy(phase = phase, partial = "", utterance = "") } }
-    fun speaking(text: String) { mutable.update { it.copy(phase = SessionPhase.Speaking, partial = "", utterance = text.take(2000)) } }
+    fun speaking(text: String) { mutable.update { it.copy(phase = SessionPhase.Speaking, partial = "", utterance = text.take(2000), response = text.take(2000)) } }
+    fun responseDelta(text: String) { if (text.isNotBlank()) mutable.update { it.copy(response = (it.response + text).take(2000)) } }
+    fun response(text: String) { mutable.update { it.copy(response = text.take(2000)) } }
+    fun clearResponse() { mutable.update { it.copy(response = "") } }
     fun requestListen() { if (mutable.value.active) controls.trySend(SessionControl.Listen) }
     fun requestPause() { if (mutable.value.active) controls.trySend(SessionControl.Pause) }
     fun partial(text: String) { mutable.update { it.copy(partial = text.take(400)) } }
@@ -47,7 +51,7 @@ object SessionStore {
     fun finish() {
         pendingApproval?.complete(false)
         pendingApproval = null
-        mutable.update { it.copy(active = false, confirmation = null, partial = "", utterance = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
+        mutable.update { it.copy(active = false, confirmation = null, partial = "", utterance = "", response = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
     }
     fun clear() { if (!mutable.value.active) mutable.value = SessionState() }
     fun requestApproval(message: String): CompletableDeferred<Boolean> {

@@ -46,7 +46,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
         if (!state.active) { close(); return }
         if (root == null) attach()
         status?.text = state.phase.label
-        caption?.text = state.confirmation ?: state.partial.ifBlank { state.utterance }.ifBlank {
+        caption?.text = state.confirmation ?: state.partial.ifBlank { state.response }.ifBlank { state.utterance }.ifBlank {
             state.events.lastOrNull()?.text ?: "আইকন টেনে সরান। নতুন নির্দেশ দিতে আবার শুনুন চাপুন।"
         }
         val needsApproval = state.confirmation != null

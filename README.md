@@ -27,6 +27,18 @@ Android-এর জন্য ভয়েস দিয়ে চালানো A
 
 সেশন শুরু করার পর অন্য অ্যাপে গেলেও microphone foreground service চলে। **ভাসমান আইকন টেনে সরানো যায়**; চাপলে বর্তমান অবস্থা, বলা উত্তর, আবার শুনুন, বিরতি, confirmation ও থামানোর কন্ট্রোল খোলে। **আবার শুনুন** চলমান AI request/কাজ/উত্তর থামিয়ে নতুন নির্দেশ শোনে। Notification-এও আবার শোনা, বিরতি ও থামানোর ব্যবস্থা আছে।
 
+## দ্রুত কাজ করার পথ
+
+Freefall-এর মতো দ্রুত feedback পাওয়ার জন্য Android loop-এ কয়েকটি আলাদা পথ আছে:
+
+- **Instant commands:** `হোমে যাও`, `পেছনে যাও`, `সাম্প্রতিক অ্যাপ দেখাও`, `নোটিফিকেশন দেখাও`, `নিচে স্ক্রল করো`, `উপরে স্ক্রল করো` এবং একক `open YouTube`-এর মতো পরিষ্কার নির্দেশ model/API-তে না গিয়ে Accessibility দিয়ে সরাসরি চলে। Scrollable UI প্রকাশ না করলেও native swipe fallback আছে। একাধিক কাজ জোড়া থাকলে (`নিচে স্ক্রল করো এবং YouTube খুলো`) নিরাপত্তার জন্য planner path-এ যায়।
+- **Early voice path:** speech recognizer-এর partial result-এ কেবল unambiguous global navigation স্থির হলে final transcript-এর আগেই কাজ শুরু হয়। দীর্ঘ বা দ্ব্যর্থক বাক্য partial থেকে চালানো হয় না।
+- **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়; complete `perform_action` tool পেলে response শেষ হওয়ার অপেক্ষা না করে safety gate-এর মধ্য দিয়ে action শুরু হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
+- **Event-driven settling:** প্রতিটি action-এর আগে fresh Accessibility observation থাকে। action-এর পর Accessibility event এলে সঙ্গে সঙ্গে পরের observation হয়; event না এলে ছোট timeout fallback থাকে। ফলে প্রতিটি ধাপে অপ্রয়োজনীয় fixed delay জমে না।
+- **Fresh completion:** action চালানো মানেই কাজ শেষ বলা হয় না। পরের screen observation model-এ ফিরে যায়; model নতুন screen দেখে পরের ধাপ বা সংক্ষিপ্ত উত্তর দেয়।
+
+Desktop Freefall-এর continuous screen stream Android-এ সরাসরি রাখা হয়নি: পুরো display ক্রমাগত capture করলে privacy ও battery cost বেশি হয়। Android সংস্করণ Accessibility event এবং action-bound screenshot ব্যবহার করে; screenshot কেবল model visual প্রশ্ন করলে নেওয়া হয় এবং password/নিজস্ব screen বাদ দেওয়ার নিয়ম থাকে।
+
 কিছুক্ষণ নীরব থাকলে recognition বিরতিতে যায়; সেশন ও আইকন থাকে। আইকন থেকে আবার চালানো যায়। নির্দিষ্ট ১৫ মিনিটের session cutoff নেই। প্রতিটি নির্দেশে ২৪টি ধাপ/তিন মিনিটের সীমা আছে। অ্যাপের activity বন্ধ করলেও সেশন চালু থাকতে পারে; force-stop, Android-এর active-app stop বা OEM battery management সেশন বন্ধ করতে পারে। অ্যাপ বন্ধ অবস্থা বা reboot থেকে নিজে microphone চালু করে না।
 
 ## APK ও যাচাই

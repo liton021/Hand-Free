@@ -26,6 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -36,6 +38,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlay: FloatingAssistant
     private var apps: Map<String, String> = emptyMap()
+    private val screenChanges = Channel<Unit>(Channel.CONFLATED)
 
     override fun onServiceConnected() {
         current = this
@@ -47,8 +50,11 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Receiving an event never reads a screen or sends data. The running agent requests observations.
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    // Receiving an event never reads a screen or sends data. It only lets the
+    // running agent replace a blind settle delay with a short event wait.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null) screenChanges.trySend(Unit)
+    }
 
     override fun onInterrupt() {
         stopService(Intent(this, VoiceSessionService::class.java))
@@ -133,10 +139,15 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }
         if (action.kind == "launch_app") {
             refreshApps()
-            if (action.packageName !in apps) return ActionResult(false, "App is not in the launchable-app list.")
-            val intent = packageManager.getLaunchIntentForPackage(action.packageName.orEmpty())
+            val packageName = action.packageName?.takeIf { it in apps } ?: action.appName?.let { wanted ->
+                apps.entries.firstOrNull { it.value.equals(wanted, ignoreCase = true) }?.key
+                    ?: apps.entries.firstOrNull { it.value.contains(wanted, ignoreCase = true) }?.key
+            }
+            if (packageName == null) return ActionResult(false, "App is not in the launchable-app list.")
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
                 ?: return ActionResult(false, "App cannot be launched.")
             return runCatching {
+                clearPendingScreenEvents()
                 startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 ActionResult(true, "Launch requested; verify the next screen.")
             }.getOrElse { ActionResult(false, "Android did not allow opening this app.") }
@@ -148,14 +159,27 @@ class HandFreeAccessibilityService : AccessibilityService() {
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
             else -> null
         }
-        if (global != null) return result(performGlobalAction(global))
+        if (global != null) {
+            clearPendingScreenEvents()
+            return result(performGlobalAction(global))
+        }
 
         val fresh = capture()
         if (fresh.token != observed.token) return ActionResult(false, "Screen changed. Re-observe and choose a new action; no action was performed.")
         val target = if (action.kind == "scroll" && action.nodeId == null) fresh.nodes.firstOrNull { it.scrollable }
             else fresh.nodes.firstOrNull { it.id == action.nodeId }
+        if (action.kind == "scroll" && target == null) {
+            val (width, height) = displaySize()
+            val x = width / 2f
+            val fromY = if (action.direction in setOf("down", "right")) height * 0.68f else height * 0.32f
+            val toY = if (action.direction in setOf("down", "right")) height * 0.32f else height * 0.68f
+            clearPendingScreenEvents()
+            overlay.setVisible(false)
+            return try { result(gesture(x, fromY, x, toY, 260)) } finally { overlay.setVisible(true) }
+        }
         if (action.kind !in setOf("swipe", "tap_point") && target == null) return ActionResult(false, "Target is absent. Use an ID from the new observation.")
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
+        clearPendingScreenEvents()
         overlay.setVisible(false)
         try {
             if (action.kind == "swipe" || action.kind == "tap_point") {
@@ -265,6 +289,14 @@ class HandFreeAccessibilityService : AccessibilityService() {
         overlay.setVisible(visible)
     }.capture(observed)
 
+    fun clearPendingScreenEvents() {
+        while (screenChanges.tryReceive().isSuccess) Unit
+    }
+
+    suspend fun waitForScreenChange(timeoutMillis: Long) {
+        withTimeoutOrNull(timeoutMillis.coerceAtLeast(40)) { screenChanges.receive() }
+    }
+
     companion object {
         private val connection = MutableStateFlow(false)
         val connected = connection.asStateFlow()
@@ -278,4 +310,5 @@ class AccessibilityDevice : DeviceController {
     override suspend fun observe() = service().capture()
     override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = service().act(action, observed)
     override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)
+    override suspend fun waitAfterAction(millis: Long) = service().waitForScreenChange(millis)
 }
