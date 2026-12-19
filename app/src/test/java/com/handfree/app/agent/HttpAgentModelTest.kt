@@ -33,8 +33,8 @@ class HttpAgentModelTest {
     }
 
     @Test fun `streamed action is assembled and returned only after a complete provider turn`() = runBlocking {
-        val firstArgs = Json.encodeToString("""{"kind":"home",""")
-        val restArgs = Json.encodeToString("""description":"হোমে ফিরছি"}""")
+        val firstArgs = Json.encodeToString("""{"kind":"home","desc""")
+        val restArgs = Json.encodeToString("""ription":"হোমে ফিরছি"}""")
         val body = listOf(
             """data: {"choices":[{"delta":{"content":"একটু "},"finish_reason":null}]}""",
             """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c-stream","type":"function","function":{"name":"perform_action","arguments":$firstArgs}}]},"finish_reason":null}]}""",
