@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import com.handfree.app.MainActivity
 import com.handfree.app.R
 import com.handfree.app.accessibility.AccessibilityDevice
+import com.handfree.app.accessibility.AccessibilityState
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.agent.*
 import com.handfree.app.data.ModelRole
@@ -24,15 +25,36 @@ import com.handfree.app.data.SpeechMode
 import com.handfree.app.data.VoiceEngine
 import com.handfree.app.voice.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.selects.select
 
 class VoiceSessionService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session: Job? = null
+    private var stateWatcher: Job? = null
     private var input: VoiceInput? = null
     private var output: SpeechOutput? = null
+    private var approvalVoice: SpeechOutput? = null
     private var speakReplies = false
     private var stopping = false
+
+    /**
+     * Permissions are always spoken, even when replies are quiet, but only for
+     * the duration of a confirmation: the engine is created on the first prompt
+     * and released afterwards so a quiet session keeps no TTS resources.
+     */
+    private suspend fun <T> withApprovalVoice(block: suspend (SpeechOutput) -> T): T {
+        // The recognizer is a session-wide resource shared by commands and
+        // approvals; never create it here.
+        check(input != null) { "Speech recognition is not ready." }
+        val shared = output
+        // A cloud voice may be configured while replies are quiet; approval
+        // lines go through it only when it exists, otherwise the phone's TTS.
+        if (shared != null) return block(shared)
+        val voice = approvalVoice ?: VoiceOutput(this, SettingsStore(this).load().language).also { approvalVoice = it }
+        return block(voice)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -61,7 +83,7 @@ class VoiceSessionService : Service() {
             return START_NOT_STICKY
         }
         SessionStore.begin()
-        scope.launch {
+        stateWatcher = scope.launch {
             SessionStore.state.collect { state ->
                 if (state.active) runCatching { getSystemService(NotificationManager::class.java).notify(1, notification(state)) }
             }
@@ -71,7 +93,7 @@ class VoiceSessionService : Service() {
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 val message = when (error) {
-                    is SpeechInputException, is ProviderException, is IllegalStateException -> error.message.orEmpty()
+                    is SpeechInputException, is ProviderException, is IllegalStateException, is IllegalArgumentException -> error.message.orEmpty()
                     else -> "সেশন চালানো যায়নি। সংযোগ ও ফোনের অনুমতি দেখে আবার শুরু করুন।"
                 }.ifBlank { "সেশন থেমেছে। আবার শুরু করুন।" }
                 SessionStore.failure(message)
@@ -87,8 +109,21 @@ class VoiceSessionService : Service() {
     private suspend fun runSession() {
         val settings = SettingsStore(this).load()
         check(settings.disclosureAccepted) { "সেশন ব্যবহারের আগে তথ্য পাঠানোর সম্মতি দিন।" }
-        check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
+        check(HandFreeAccessibilityService.connected.value) {
+            if (AccessibilityState.isEnabledInSettings(this)) "Accessibility চালু দেখাচ্ছে, কিন্তু Hand Free-র service কাজ করছে না। Settings → Accessibility-তে Hand Free বন্ধ করে আবার চালু করুন।"
+            else "ফোনের Accessibility settings থেকে Hand Free চালু করুন।"
+        }
         val configurationError = settings.configurationError()
+        // Keep the session honest if Android stops the accessibility service
+        // mid-task (package update, OEM kill): tell the user once instead of
+        // failing every later action with a generic error.
+        scope.launch {
+            HandFreeAccessibilityService.connected.drop(1).filter { !it }.collect {
+                if (SessionStore.state.value.active) {
+                    SessionStore.event("notice", "Accessibility সংযোগ বন্ধ হয়েছে। Settings → Accessibility-তে Hand Free আবার চালু করুন।")
+                }
+            }
+        }
         if (configurationError == null && settings.voiceEngine == VoiceEngine.GeminiLive) {
             GeminiLiveSession(applicationContext, settings, AccessibilityDevice(), onStop = ::stopSession).run()
             return
@@ -243,7 +278,8 @@ class VoiceSessionService : Service() {
             return
         }
         SessionStore.speaking(text)
-        output?.speak(text)
+        // A TTS failure must not end the session; the text is already on screen.
+        runCatching { output?.speak(text) }
         delay(450)
     }
 
@@ -251,21 +287,27 @@ class VoiceSessionService : Service() {
         val approval = SessionStore.requestApproval(description)
         try {
             val spoken = async {
-                output?.speak(VoiceCommands.confirmationPrompt(description))
-                delay(450)
-                repeat(3) {
-                    val text = listen(2) ?: return@async false
-                    if (VoiceCommands.isStop(text)) {
-                        stopSession()
-                        throw CancellationException("Voice session stopped by the user")
-                    }
-                    VoiceCommands.approval(text)?.let { return@async it }
-                    output?.speak("হ্যাঁ অথবা না বলুন।")
+                // Say the prompt and wait for it to finish before listening, otherwise
+                // the microphone hears the TTS and the user's yes/no is lost.
+                withApprovalVoice { voice ->
+                    runCatching { voice.speak(VoiceApproval.prompt(description)) }
                     delay(450)
+                    repeat(3) {
+                        val text = listen(2) ?: return@withApprovalVoice false
+                        if (VoiceCommands.isStop(text)) {
+                            stopSession()
+                            throw CancellationException("Voice session stopped by the user")
+                        }
+                        VoiceApproval.parse(text)?.let { return@withApprovalVoice it }
+                        runCatching { voice.speak(VoiceApproval.retryPrompt()) }
+                        delay(450)
+                    }
+                    false
                 }
-                false
             }
-            try { select { approval.response.onAwait { it }; spoken.onAwait { it } } }
+            // The bubble's yes/no button resolves immediately; a spoken answer
+            // can take a while. Keep the approval open until one of them answers.
+            try { withTimeoutOrNull(ActionApproval.TIMEOUT_MILLIS) { select { approval.response.onAwait { it }; spoken.onAwait { it } } } ?: false }
             finally { withContext(NonCancellable) { spoken.cancelAndJoin() } }
         } finally { SessionStore.clearApproval(approval) }
     }
@@ -292,9 +334,18 @@ class VoiceSessionService : Service() {
     }
 
     override fun onDestroy() {
-        scope.cancel()
         input?.close()
         output?.close()
+        approvalVoice?.close()
+        input = null
+        output = null
+        approvalVoice = null
+        stopping = false
+        // The service instance is finished: cancel last so the callbacks above
+        // can still post their cleanup, and nothing later reuses this scope.
+        stateWatcher?.cancel()
+        stateWatcher = null
+        scope.cancel()
         SessionStore.finish()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()

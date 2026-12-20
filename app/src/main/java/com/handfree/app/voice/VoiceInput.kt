@@ -15,15 +15,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 class SpeechInputException(val retryable: Boolean, message: String) : Exception(message)
 
-class VoiceInput(context: Context, private val language: String, preferOnDevice: Boolean, requireOnDevice: Boolean = false) {
+class VoiceInput(context: Context, private val language: String, preferOnDevice: Boolean) {
     private val onDevice = preferOnDevice && Build.VERSION.SDK_INT >= 31 &&
         SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     private val recognizer: SpeechRecognizer
 
     init {
-        if (requireOnDevice && !onDevice) {
-            throw SpeechInputException(false, "ফোনে on-device recognition পাওয়া যাচ্ছে না।")
-        }
         if (!onDevice && !SpeechRecognizer.isRecognitionAvailable(context)) {
             throw SpeechInputException(false, "ফোনে speech recognition service নেই। Android-এর voice input service ইনস্টল বা চালু করুন।")
         }

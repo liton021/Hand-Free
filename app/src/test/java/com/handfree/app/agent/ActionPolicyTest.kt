@@ -80,6 +80,26 @@ class ActionPolicyTest {
         assertNull(VoiceCommands.approval("করো"))
     }
 
+    @Test fun `approval tolerates natural speech but not mixed or long sentences`() {
+        assertEquals(true, VoiceCommands.approval("হ্যাঁ, করো।"))
+        assertEquals(true, VoiceCommands.approval("yes please"))
+        assertEquals(false, VoiceCommands.approval("না, বাতিল করো"))
+        assertEquals(false, VoiceCommands.approval("no thanks"))
+        assertNull(VoiceCommands.approval("হ্যাঁ না"))
+        assertNull(VoiceCommands.approval("ঠিক নয়"))
+        assertNull(VoiceCommands.approval("হয়তো এটা করা যেতে পারে চিন্তা করে দেখি"))
+        assertNull(VoiceCommands.approval(""))
+        assertEquals(false, VoiceCommands.approval("থামো"))
+    }
+
+    @Test fun `approval prompt names the action and both answers`() {
+        val prompt = VoiceApproval.prompt("অ্যাপ: YouTube\nসাবস্ক্রাইব করুন")
+        assertTrue(prompt.contains("YouTube"))
+        assertTrue(prompt.contains("হ্যাঁ"))
+        assertTrue(prompt.contains("না"))
+        assertEquals(prompt, VoiceCommands.confirmationPrompt("অ্যাপ: YouTube\nসাবস্ক্রাইব করুন"))
+    }
+
     @Test fun `risk tiers separate navigation notify confirm and user-only work`() {
         val screen = ScreenSnapshot("com.example.app", listOf(
             ScreenNode(1, "Search", clickable = true),

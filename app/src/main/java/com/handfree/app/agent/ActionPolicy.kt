@@ -145,16 +145,36 @@ object ActionPolicy {
 }
 
 object VoiceCommands {
-    fun confirmationPrompt(summary: String) = "অনুমতি দেবেন? ${summary.take(1_600)}। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।"
+    fun confirmationPrompt(summary: String) = VoiceApproval.prompt(summary)
 
     private fun normalize(text: String) = text.lowercase().trim().trim('.', '!', '?', '।', ' ', '၊')
+    private fun words(text: String) = normalize(text).split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+    // Only clear answers count. Negations stay in the no set so "ঠিক নয়" is
+    // never read as consent from the word "ঠিক".
+    private val yesWords = setOf("yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "হ্যাঁ", "হ্যা", "হা")
+    private val noWords = setOf("no", "nope", "not", "never", "cancel", "stop", "না", "নাহ", "নয়", "বাতিল", "থামো", "থামুন")
     fun isStop(text: String) = normalize(text) in setOf(
         "stop", "stop now", "stop session", "cancel session", "থামো", "থামুন", "থামাও", "বন্ধ করো", "সেশন বন্ধ করো",
     )
     fun isPause(text: String) = normalize(text) in setOf("pause", "pause session", "বিরতি", "একটু থামো", "অপেক্ষা করো")
-    fun approval(text: String): Boolean? = when (normalize(text)) {
-        "yes", "yes confirm", "হ্যাঁ", "হ্যা", "হ্যাঁ করো" -> true
-        "no", "cancel", "don't", "না", "করো না", "বাতিল", "বাতিল করো" -> false
-        else -> if (isStop(text)) false else null
+
+    /**
+     * Speech recognizers rarely return exactly "হ্যাঁ": they add particles,
+     * punctuation, or a trailing clause. A short phrase that clearly contains a
+     * yes or no is accepted; a longer sentence, or one containing both, stays
+     * unanswered so the user is asked again instead of a stray word granting
+     * permission.
+     */
+    fun approval(text: String): Boolean? {
+        if (isStop(text)) return false
+        val tokens = words(text)
+        if (tokens.isEmpty() || tokens.size > 4) return null
+        val yes = tokens.any { it in yesWords }
+        val no = tokens.any { it in noWords }
+        return when {
+            yes && !no -> true
+            no && !yes -> false
+            else -> null
+        }
     }
 }

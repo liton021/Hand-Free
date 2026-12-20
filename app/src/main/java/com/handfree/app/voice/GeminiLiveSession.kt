@@ -30,6 +30,7 @@ import com.handfree.app.agent.ProviderException
 import com.handfree.app.agent.ScreenImage
 import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.agent.VoiceCommands
+import com.handfree.app.agent.VoiceApproval
 import com.handfree.app.agent.isBrowserScreen
 import com.handfree.app.agent.settleMillis
 import com.handfree.app.data.AppSettings
@@ -564,9 +565,13 @@ class GeminiLiveSession(
                 quiet.join()
                 withContext(Dispatchers.IO) { stopRecording() }
                 val output = approvalOutput ?: VoiceOutput(context, settings.language).also { approvalOutput = it }
-                output.speak(VoiceCommands.confirmationPrompt(description))
+                // Finish speaking before opening the microphone so the prompt
+                // itself is not heard as the answer.
+                runCatching { output.speak(VoiceApproval.prompt(description)) }
                 delay(350)
-                val input = runCatching { VoiceInput(context, settings.language, preferOnDevice = true, requireOnDevice = true) }.getOrNull()
+                // Prefer on-device recognition, but do not lose the voice answer when
+                // the phone lacks that model: the network recognizer can still hear yes/no.
+                val input = runCatching { VoiceInput(context, settings.language, preferOnDevice = true) }.getOrNull()
                     ?: return@async approval.response.await()
                 try {
                     repeat(3) {
@@ -579,13 +584,14 @@ class GeminiLiveSession(
                             onStop()
                             return@async false
                         }
-                        VoiceCommands.approval(text)?.let { return@async it }
+                        VoiceApproval.parse(text)?.let { return@async it }
+                        runCatching { output.speak(VoiceApproval.retryPrompt()) }
                         delay(450)
                     }
                     approval.response.await()
                 } finally { input.close() }
             }
-            try { select { approval.response.onAwait { it }; spoken.onAwait { it } } }
+            try { withTimeoutOrNull(ActionApproval.TIMEOUT_MILLIS) { select { approval.response.onAwait { it }; spoken.onAwait { it } } } ?: false }
             finally { withContext(NonCancellable) { spoken.cancelAndJoin() } }
         } finally {
             memory.onConfirmation(null)

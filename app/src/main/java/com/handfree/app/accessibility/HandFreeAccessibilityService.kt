@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -30,10 +31,10 @@ import com.handfree.app.agent.remap
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.SessionPhase
-import com.handfree.app.session.VoiceSessionService
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -55,27 +56,47 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private var apps: Map<String, String> = emptyMap()
     private var appList = ""
     private val screenChanges = Channel<Unit>(Channel.CONFLATED)
+    private var overlayJob: Job? = null
 
     override fun onServiceConnected() {
+        // A reconnect after process death or a Settings re-toggle gets a new
+        // instance, and the same instance can be reconnected too; never stack
+        // a second overlay or collector on top of the old one.
+        current?.takeIf { it !== this }?.let { old ->
+            if (old::overlay.isInitialized) old.overlay.close()
+        }
+        if (::overlay.isInitialized) overlay.close()
+        overlayJob?.cancel()
         current = this
         connection.value = true
         refreshApps()
         overlay = FloatingAssistant(this)
-        scope.launch {
-            SessionStore.state.collect { state -> overlay.render(state) }
+        overlayJob = scope.launch {
+            // A failing overlay is cosmetic; it must never take down the
+            // accessibility service the voice session depends on.
+            SessionStore.state.collect { state -> runCatching { overlay.render(state) } }
         }
     }
 
     // Receiving an event never reads a screen or sends data. It only lets the
     // running agent replace a blind settle delay with a short event wait.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (SessionStore.state.value.active && event != null && event.packageName?.toString() != packageName) {
-            screenChanges.trySend(Unit)
+        try {
+            if (SessionStore.state.value.active && event != null && event.packageName?.toString() != packageName) {
+                screenChanges.trySend(Unit)
+            }
+        } catch (_: Exception) {
+            // An event callback must never crash the service. The agent
+            // re-observes the screen on its own timeout when no event arrives.
         }
     }
 
     override fun onInterrupt() {
-        stopService(Intent(this, VoiceSessionService::class.java))
+        // Interrupt means the system wants this service to pause its feedback.
+        // Ending the user's voice session here was the reason a session died
+        // silently when Android touched the service. Nothing is disconnected:
+        // keep the state accurate and let the session decide what to do.
+        SessionStore.event("notice", "Accessibility সার্ভিস একটি বাধার সম্মুখীন হয়েছে।")
     }
 
     override fun onDestroy() {
@@ -83,10 +104,25 @@ class HandFreeAccessibilityService : AccessibilityService() {
             current = null
             connection.value = false
         }
-        stopService(Intent(this, VoiceSessionService::class.java))
+        // Do not kill a running voice session here: Android destroys accessibility
+        // services on package update or memory pressure, and the session can
+        // survive and reconnect. The session itself checks the connection before
+        // each device action and reports when it is truly unavailable.
+        overlayJob?.cancel()
+        overlayJob = null
         if (::overlay.isInitialized) overlay.close()
         scope.cancel()
         super.onDestroy()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        // Called before onDestroy when Android disables the service. Reflecting it
+        // immediately keeps the app from offering a session it cannot control.
+        if (current === this) {
+            current = null
+            connection.value = false
+        }
+        return super.onUnbind(intent)
     }
 
     private fun refreshApps() {
@@ -108,6 +144,13 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Some phones keep the service bound while its accessibility feedback is
+     * switched off, which is the "on but not working" state. AccessibilityManager
+     * reflects the system's real flag.
+     */
+    fun feedbackAvailable(): Boolean = getSystemService(AccessibilityManager::class.java).isEnabled
+
     private fun foregroundScreen(): ScreenSnapshot {
         val root = rootInActiveWindow ?: return ScreenSnapshot("unavailable", emptyList(), appList)
         return try {
@@ -121,7 +164,12 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private fun protectedPackage(name: String) = ActionPolicy.isSystemConsent(name) || ActionPolicy.isCredentialApp(name)
 
     fun capture(): ScreenSnapshot {
-        check(SessionStore.state.value.active) { "কোনো সক্রিয় সেশন নেই।" }
+        // Never throw from a device read: the agent treats a failed observation
+        // as a step failure and retries, but an exception here would surface as
+        // a generic session error.
+        if (!SessionStore.state.value.active) {
+            return ScreenSnapshot("unavailable", emptyList(), appList, "No active session. Start Hand Free first.")
+        }
         if (displayUnavailable()) {
             return ScreenSnapshot("locked", emptyList(), note = "Device is locked. Ask the user to unlock it manually.")
         }
@@ -207,6 +255,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (displayUnavailable()) return ActionResult(false, "Device is locked or the display is off.")
         if (!action.usesScreen) {
             // Preserve the local navigation fast path; only an approval needs a full screen comparison.
+            if (!isAccessibilityEnabled()) return ActionResult(false,
+                "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
             val fresh = if (approval != null || action.sensitive) capture() else foregroundScreen()
             authorizationFailure(action, action, fresh, approval)?.let { return it }
             return when {
@@ -464,7 +514,11 @@ class HandFreeAccessibilityService : AccessibilityService() {
     }
 
     /** Global system navigation does not need a full UI-tree read first. */
-    private fun performGlobal(action: DeviceAction): ActionResult {
+    fun performGlobal(action: DeviceAction): ActionResult {
+        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
+        if (!isAccessibilityEnabled()) return ActionResult(false,
+            "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
+        action.validationError()?.let { return ActionResult(false, it) }
         val code = when (action.kind) {
             "home" -> GLOBAL_ACTION_HOME
             "back" -> GLOBAL_ACTION_BACK
@@ -477,7 +531,11 @@ class HandFreeAccessibilityService : AccessibilityService() {
     }
 
     /** Launching a launchable package is validated by package name, not a screen node. */
-    private fun performLaunch(action: DeviceAction): ActionResult {
+    fun performLaunch(action: DeviceAction): ActionResult {
+        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
+        if (!isAccessibilityEnabled()) return ActionResult(false,
+            "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
+        action.validationError()?.let { return ActionResult(false, it) }
         val targetPackage = action.packageName.orEmpty()
         val resolvedPackage = targetPackage.takeIf { it in apps }
             ?: resolveLaunchableApp(targetPackage)
@@ -554,6 +612,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
     suspend fun captureImage(observed: ScreenSnapshot): ScreenImage = ScreenshotCapture(this, ::capture) { visible ->
         overlay.setVisible(visible)
     }.capture(observed)
+
+    private fun isAccessibilityEnabled(): Boolean = feedbackAvailable()
 
     private fun clearPendingScreenEvents() { screenChanges.tryReceive() }
 

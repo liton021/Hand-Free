@@ -68,12 +68,14 @@ import com.handfree.app.session.SessionEvent
 import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.SessionState
 import com.handfree.app.session.caption
+import com.handfree.app.accessibility.AccessibilityStatus
+import com.handfree.app.accessibility.AccessibilityState
 
 @Composable
 fun HomeScreen(
     settings: AppSettings,
     session: SessionState,
-    accessibilityConnected: Boolean,
+    accessibility: AccessibilityStatus,
     microphoneGranted: Boolean,
     uiError: String?,
     onSettings: () -> Unit,
@@ -172,7 +174,8 @@ fun HomeScreen(
                     Column {
                         SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", if (settings.configured) "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে" else "কাজ ও প্রয়োজন হলে ভিশন/কণ্ঠের API দিন", settings.configured, onSettings)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
-                        SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি", if (accessibilityConnected) "Accessibility চালু আছে" else "Accessibility চালু করুন", accessibilityConnected, onAccessibility)
+                        SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি",
+                            AccessibilityState.label(accessibility), accessibility == AccessibilityStatus.Connected, onAccessibility)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
                         SetupRow(Icons.Rounded.Mic, "মাইক্রোফোন", if (microphoneGranted) "অনুমতি দেওয়া আছে" else "কথা শোনার অনুমতি দিন", microphoneGranted, onMicrophone)
                     }

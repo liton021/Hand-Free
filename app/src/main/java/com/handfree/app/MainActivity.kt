@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,10 +15,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.handfree.app.accessibility.AccessibilityState
+import com.handfree.app.accessibility.AccessibilityStatus
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.data.AppSettings
 import com.handfree.app.data.SettingsStore
@@ -37,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private var uiError by mutableStateOf<String?>(null)
     private var consentAction by mutableStateOf<String?>(null)
     private var startAfterPermission = false
+    private var accessibility by mutableStateOf(AccessibilityStatus.Disabled)
+    private var resuming by mutableStateOf(0)
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         microphone = hasMicrophone()
         if (microphone && startAfterPermission) launchSession()
@@ -53,12 +57,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val session by SessionStore.state.collectAsStateWithLifecycle()
             val connected by HandFreeAccessibilityService.connected.collectAsStateWithLifecycle()
+            // Android's enabled list and the live connection can disagree after an
+            // update or an OEM kill; re-read both whenever this screen is resumed.
+            LaunchedEffect(connected, resuming) {
+                accessibility = AccessibilityState.status(this@MainActivity, connected)
+            }
             HandFreeTheme {
                 if (editing) SettingsScreen(settings, onBack = { editing = false }, onSave = { next ->
                     runCatching { store.save(next); settings = store.load(); editing = false; uiError = null; null }
                         .getOrElse { "সেটিংস সেভ করা যায়নি। আবার চেষ্টা করুন।" }
                 }) else HomeScreen(
-                    settings, session, connected, microphone, uiError,
+                    settings, session, accessibility, microphone, uiError,
                     onSettings = { editing = true },
                     onAccessibility = { withConsent("accessibility") },
                     onMicrophone = { requestMicrophone(false) },
@@ -91,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resuming++
         if (::store.isInitialized) settings = store.load()
         microphone = hasMicrophone()
     }
@@ -103,7 +113,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAccessibility() {
-        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        runCatching { startActivity(AccessibilityState.settingsIntent(this)) }
             .onFailure { uiError = "ফোনের Settings → Accessibility → Hand Free থেকে চালু করুন।" }
     }
 
@@ -111,7 +121,7 @@ class MainActivity : ComponentActivity() {
         uiError = null
         when {
             !settings.disclosureAccepted -> withConsent("start")
-            !HandFreeAccessibilityService.connected.value -> openAccessibility()
+            accessibility != AccessibilityStatus.Connected -> openAccessibility()
             else -> requestMicrophone(true)
         }
     }
