@@ -77,6 +77,22 @@ object LiveProtocol {
         }
     }
 
+    private val readBrowser = buildJsonObject {
+        put("name", "read_browser")
+        put("description", "Read the current browser page as structured text: address bar text, page title and the visible page text in reading order. Call this in a browser when the frames are unclear or before summarizing a page.")
+        put("behavior", "BLOCKING")
+        putJsonObject("parametersJsonSchema") {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("max_chars") {
+                    put("type", "integer")
+                    put("description", "Maximum page characters to return (500-12000).")
+                }
+            }
+            put("additionalProperties", false)
+        }
+    }
+
     private val performActionParameters: JsonObject = run {
         val parameters = performAction.getValue("parameters").jsonObject
         val properties = parameters.getValue("properties").jsonObject
@@ -97,6 +113,7 @@ object LiveProtocol {
             put("parametersJsonSchema", performActionParameters)
         })
         add(getScreen)
+        add(readBrowser)
     }
 
     fun setup(

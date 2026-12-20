@@ -2,19 +2,53 @@ package com.handfree.app.agent
 
 enum class ActionDecision { Allow, Confirm, Block }
 
+/**
+ * How much user involvement an action needs.
+ * Auto: run silently. Notify: run, but show what happened. Confirm: ask first, one time.
+ * UserOnly: never perform; point the user at it instead.
+ */
+enum class ActionRisk { Auto, Notify, Confirm, UserOnly }
+
+data class PolicyDecision(
+    val risk: ActionRisk,
+    val summary: String,
+    val reason: String = "",
+) {
+    val decision: ActionDecision
+        get() = when (risk) {
+            ActionRisk.Auto, ActionRisk.Notify -> ActionDecision.Allow
+            ActionRisk.Confirm -> ActionDecision.Confirm
+            ActionRisk.UserOnly -> ActionDecision.Block
+        }
+}
+
 object ActionPolicy {
     private val sensitive = Regex(
         "(?i)(\\b(send|pay|purchase|buy|delete|remove|uninstall|transfer|post|publish|call|order|subscribe|confirm payment)\\b|পাঠা|পাঠান|মুছ|ডিলিট|কিনুন|পেমেন্ট|কল করুন|প্রকাশ|ট্রান্সফার)",
     )
 
-    fun decide(action: DeviceAction, screen: ScreenSnapshot): ActionDecision {
+    /** Apps where a stray tap or typed text can move money or expose credentials. */
+    private val guardedApps = Regex(
+        "(?i)(bank|wallet|bkash|nagad|upay|paypal|stripe|paisa|authenticator|password|keepass|bitwarden|1password)",
+    )
+
+    fun assess(action: DeviceAction, screen: ScreenSnapshot): PolicyDecision {
         val node = screen.nodes.firstOrNull { it.id == action.nodeId }
-        if (node?.password == true) return ActionDecision.Block
+        val summary = summarize(action, screen, node)
+        if (node?.password == true) {
+            return PolicyDecision(ActionRisk.UserOnly, summary, "Password fields must be handled by the user.")
+        }
         val systemConsent = screen.packageName.contains("permissioncontroller") ||
             screen.packageName.contains("packageinstaller")
-        if (systemConsent && action.kind !in setOf("back", "home", "wait")) return ActionDecision.Block
-        if (action.kind == "tap_point") return ActionDecision.Confirm
-        if (action.sensitive) return ActionDecision.Confirm
+        if (systemConsent && action.kind !in setOf("back", "home", "wait")) {
+            return PolicyDecision(ActionRisk.UserOnly, summary, "Android consent must be granted by the user.")
+        }
+        if (action.kind == "tap_point") return PolicyDecision(ActionRisk.Confirm, summary)
+        if (action.kind == "open_url") return PolicyDecision(ActionRisk.Notify, summary)
+        if (action.kind == "press_enter") {
+            return PolicyDecision(if (guardedApps.containsMatchIn(screen.packageName)) ActionRisk.Confirm else ActionRisk.Notify, summary)
+        }
+        if (action.sensitive) return PolicyDecision(ActionRisk.Confirm, summary)
         if (action.kind in setOf("tap", "long_press")) {
             // Text labels often delegate their click to a surrounding button or row.
             val clickTarget = screen.nodes.filter {
@@ -23,10 +57,36 @@ object ActionPolicy {
             val labels = screen.nodes.filter {
                 it.id == clickTarget?.id || (clickTarget != null && it.path.size > clickTarget.path.size && it.path.take(clickTarget.path.size) == clickTarget.path)
             }.joinToString(" ") { it.label + " " + it.viewId.substringAfterLast('/') }
-            if (sensitive.containsMatchIn(labels.replace('_', ' '))) return ActionDecision.Confirm
+            if (sensitive.containsMatchIn(labels.replace('_', ' '))) return PolicyDecision(ActionRisk.Confirm, summary)
         }
-        return ActionDecision.Allow
+        if (guardedApps.containsMatchIn(screen.packageName) && action.kind in setOf("tap", "long_press", "type_text")) {
+            return PolicyDecision(ActionRisk.Confirm, summary)
+        }
+        return PolicyDecision(ActionRisk.Auto, summary)
     }
+
+    fun decide(action: DeviceAction, screen: ScreenSnapshot): ActionDecision = assess(action, screen).decision
+
+    /** One-line, action-bound text for the confirmation panel. */
+    fun summarize(
+        action: DeviceAction,
+        screen: ScreenSnapshot,
+        node: ScreenNode? = screen.nodes.firstOrNull { it.id == action.nodeId },
+        includeText: Boolean = false,
+    ): String = buildString {
+        val app = appLabel(screen)
+        if (app.isNotBlank()) append("$app: ")
+        append(action.description)
+        if (node != null && !node.password && node.label.isNotBlank()) append(" · ${node.label.take(60)}")
+        if (includeText) {
+            action.text?.takeIf { it.isNotBlank() }?.let { append(" · লেখা: “${it.take(80)}”") }
+            action.url?.let { append(" · ${it.take(120)}") }
+        }
+    }.take(400)
+
+    fun appLabel(screen: ScreenSnapshot): String = screen.availableApps.lineSequence()
+        .firstOrNull { it.substringAfterLast('=') == screen.packageName }
+        ?.substringBeforeLast('=')?.trim().orEmpty()
 }
 
 object VoiceCommands {

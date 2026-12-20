@@ -109,7 +109,8 @@ class VoiceSessionService : Service() {
             }, inspector = ScreenInspector { question, screen ->
                 SessionStore.event("action", "স্ক্রিন দেখছি: $question")
                 inspector.inspect(question, screen)
-            }, onAssistantDelta = SessionStore::responseDelta, onModelRequest = { SessionStore.phase(SessionPhase.Thinking) })
+            }, onAssistantDelta = SessionStore::responseDelta, onModelRequest = { SessionStore.phase(SessionPhase.Thinking) },
+                onNotify = { SessionStore.event("action", it) })
         } else {
             SessionStore.event("notice", "হোম, স্ক্রল ও অ্যাপ খোলা যাবে। অন্য কাজের জন্য মডেল সেটিংস দেখুন।")
             null
@@ -204,10 +205,11 @@ class VoiceSessionService : Service() {
         repeat(command.repeat) {
             currentCoroutineContext().ensureActive()
             if (screen.packageName != original.packageName) return "স্ক্রল করার সময় অ্যাপ বদলে গেছে।"
-            when (ActionPolicy.decide(action, screen)) {
+            val policy = ActionPolicy.assess(action, screen)
+            when (policy.decision) {
                 ActionDecision.Block -> return "এই দ্রুত কাজটি নিরাপত্তার কারণে চালানো যায়নি।"
-                ActionDecision.Confirm -> if (!confirm(action.description)) return "কাজটি বাতিল করেছি।"
-                ActionDecision.Allow -> Unit
+                ActionDecision.Confirm -> if (!confirm(ActionPolicy.summarize(action, screen, includeText = true))) return "কাজটি বাতিল করেছি।"
+                ActionDecision.Allow -> if (policy.risk == ActionRisk.Notify) SessionStore.event("action", policy.summary)
             }
             currentCoroutineContext().ensureActive()
             val result = device.execute(action, screen)

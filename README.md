@@ -34,11 +34,20 @@ Live API-র মডেল নাম, কণ্ঠ ও feature support Google acc
 ## অন্য অ্যাপে কাজ ও কথা বলা
 
 - বাংলা বা ইংরেজিতে বলুন; মূল মডেল উত্তর ও কাজের ধাপ ঠিক করবে।
-- অ্যাপ খোলা, ট্যাপ/লং প্রেস, লেখা বসানো, স্ক্রল/সোয়াইপ, ব্যাক, হোম, রিসেন্টস ও নোটিফিকেশন সমর্থিত।
-- একবারে একটি action; পরের সিদ্ধান্তের আগে নতুন observation। UI tree বদলে গেলে পুরোনো target-এ কাজ প্রত্যাখ্যান করা হয়।
+- অ্যাপ খোলা, ট্যাপ/লং প্রেস, লেখা বসানো, Enter (`press_enter`), স্ক্রল/সোয়াইপ, ব্যাক, হোম, রিসেন্টস, নোটিফিকেশন ও সরাসরি URL খোলা (`open_url`) সমর্থিত।
+- একবারে একটি action; পরের সিদ্ধান্তের আগে নতুন observation। Screen-এর অন্য অংশ বদলালেও একই target থাকলে কাজ চলে; target সরে/বদলালে বা একই রকম একাধিক element থাকলে প্রত্যাখ্যান করা হয়।
 - `inspect_screen` tool দিয়ে মূল মডেল চাইতে পারে: “এই ছবিতে কী আছে?”, “সার্চ বাটন কোথায়?”। ছবি আগেভাগে বা প্রতিটি ধাপে স্বয়ংক্রিয়ভাবে upload হয় না।
 - ছবিতে দেখা কিন্তু UI tree-তে না থাকা target-এর জন্য normalized coordinate tap আছে; এর আগে fresh visual inspection ও ব্যবহারকারীর confirmation লাগে।
 - পাঠানো, কল, কেনা বা মোছার মতো কাজে model flag ও UI label অনুযায়ী confirmation চাওয়া হয়।
+- চার স্তরের নীতি: **স্বয়ংক্রিয়** (স্ক্রল, সাধারণ ট্যাপ), **জানানো** (URL খোলা, browser-এ Enter), **হ্যাঁ/না** (পাঠানো, কল, পেমেন্ট, ব্যাংক/ওয়ালেট/পাসওয়ার্ড অ্যাপে ট্যাপ বা লেখা) এবং **শুধু আপনি** (password/PIN/OTP, Android consent/install, lock screen)। হ্যাঁ/না নির্দিষ্ট action ও screen-এর সঙ্গে বাঁধা, ৬০ সেকেন্ডে বাতিল হয় এবং default উত্তর “না”।
+
+## ব্রাউজার ও স্ক্রল
+
+- Chrome, Firefox, Brave, Edge, Samsung Internet চেনা হয়: স্ক্রিন পড়ায় ২২০টি node পর্যন্ত যায় এবং clickable/link/input/scrollable element আগে রাখা হয়, তাই দরকারি লিংক truncation-এ হারায় না।
+- Scroll করার চেষ্টা ক্রমে: target scrollable node → নিকটতম scrollable parent → Android scroll action → content area-তে swipe gesture। web content node না দিলেও swipe কাজ করবে।
+- Address bar বা search box-এ লিখে `press_enter`; নির্দিষ্ট পেজে যেতে `open_url` (Settings-এ বন্ধ করা যায়)। Browser UI না ঘেঁষে পেজ খোলা যায়।
+- Live মোডে `read_browser` tool পেজের address bar, title ও দৃশ্যমান লেখা ক্রম অনুযায়ী দেয়; browser-এ লেখায় কাজ করার আগে fresh `get_screen` লাগে।
+- Action অনুযায়ী settle সময় বদলায় (scroll ছোট, page launch বড়), তাই দ্রুত কাজ দ্রুত এবং ধীর কাজ অসম্পূর্ণ observation ছাড়া হয়।
 
 সেশন শুরু করার পর অন্য অ্যাপে গেলেও microphone foreground service চলে। **ভাসমান আইকন টেনে সরানো যায়**; চাপলে বর্তমান অবস্থা, বলা উত্তর, আবার শুনুন, বিরতি, confirmation ও থামানোর কন্ট্রোল খোলে। **আবার শুনুন** চলমান AI request/কাজ/উত্তর থামিয়ে নতুন নির্দেশ শোনে। Notification-এও আবার শোনা, বিরতি ও থামানোর ব্যবস্থা আছে।
 

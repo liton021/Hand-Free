@@ -78,7 +78,7 @@ class AccessibilitySmokeTest {
             )
         }
         assertFalse(staleTap.success)
-        assertTrue(staleTap.message.contains("Screen changed"))
+        assertTrue(staleTap.message, staleTap.message.contains("foreground app changed"))
 
         val home = withContext(Dispatchers.Main) {
             HandFreeAccessibilityService.current!!.act(DeviceAction("home", "হোমে ফিরছি"), snapshot)
@@ -127,6 +127,39 @@ class AccessibilitySmokeTest {
         } finally { bitmap.recycle() }
     }
 
+    @Test fun scrollFallsBackWhenNoScrollableNodeAndPressEnterSubmitsSearch() = runBlocking {
+        // Scroll with no node: Settings exposes scrollable content, so the scroll chain must succeed.
+        val settings = capture()
+        val scrolled = withContext(Dispatchers.Main) {
+            HandFreeAccessibilityService.current!!.act(DeviceAction("scroll", "নিচে স্ক্রল", direction = "down"), settings)
+        }
+        assertTrue(scrolled.message, scrolled.success)
+
+        val testContext = instrumentation.context
+        testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val fixture = waitForSnapshot("Search fixture did not appear") { snapshot ->
+            snapshot.nodes.firstOrNull { it.editable && !it.password && it.label.contains("Search") }
+        }
+        val search = fixture.nodes.first { it.editable && !it.password && it.label.contains("Search") }
+        val typed = withContext(Dispatchers.Main) {
+            HandFreeAccessibilityService.current!!.act(DeviceAction("type_text", "লিখছি", search.id, text = "hello"), fixture)
+        }
+        assertTrue(typed.message, typed.success)
+        val entered = withContext(Dispatchers.Main) {
+            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", search.id), capture())
+        }
+        assertTrue(entered.message, entered.success)
+        waitFor("Search editor action was not delivered") { ScreenFixtureActivity.lastEditorAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
+
+        val password = capture().nodes.firstOrNull { it.password }
+        if (password != null) {
+            val blocked = withContext(Dispatchers.Main) {
+                HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), capture())
+            }
+            assertFalse(blocked.success)
+        }
+    }
+
     private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {
         fun walk(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
             val label = if (byDescription) node.contentDescription?.toString().orEmpty() else node.text?.toString().orEmpty()
@@ -148,6 +181,17 @@ class AccessibilitySmokeTest {
         val snapshot = AtomicReference<ScreenSnapshot>()
         instrumentation.runOnMainSync { snapshot.set(HandFreeAccessibilityService.current!!.capture()) }
         return snapshot.get()
+    }
+
+    private fun waitForSnapshot(message: String, condition: (ScreenSnapshot) -> Any?): ScreenSnapshot {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val snapshot = capture()
+            if (condition(snapshot) != null) return snapshot
+            SystemClock.sleep(150)
+        }
+        fail(message)
+        throw AssertionError(message)
     }
 
     private fun shell(command: String) {

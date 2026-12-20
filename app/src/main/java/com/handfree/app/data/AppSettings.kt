@@ -88,6 +88,7 @@ data class AppSettings(
     val liveContextTokens: Int = 65_000,
     val liveSummaryTokens: Int = 8_000,
     val liveScreenFrames: Boolean = true,
+    val browserDirectOpen: Boolean = true,
 ) {
     val configured: Boolean get() = configurationError() == null
     val usesVisionHelper: Boolean get() = visionMode == VisionMode.Separate || (visionMode == VisionMode.Automatic && !agent.supportsVision)

@@ -35,14 +35,15 @@ class ScreenshotCapture(
         check(SessionStore.state.value.active) { "সেশন থেমেছে।" }
         check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "ফোন আনলক করুন।" }
         check(expected.packageName !in setOf(service.packageName, "unavailable", "locked")) { "এই স্ক্রিনের ছবি নেওয়া হবে না। অন্য অ্যাপ খুলুন।" }
-        check(observe().token == expected.token) { "স্ক্রিন বদলেছে। আবার পর্যবেক্ষণ করুন।" }
+        val before = observe()
+        check(before.sameScreenAs(expected)) { "স্ক্রিন বদলেছে। আবার পর্যবেক্ষণ করুন।" }
         val masks = passwordRegions()
         setOverlayVisible(false)
         try {
             delay(100) // Allow the accessibility overlay to leave the composed display.
             val bitmap = screenshot()
             try {
-                check(SessionStore.state.value.active && observe().token == expected.token) { "ছবি নেওয়ার সময় স্ক্রিন বদলেছে। আবার দেখুন।" }
+                check(SessionStore.state.value.active && observe().sameScreenAs(expected)) { "ছবি নেওয়ার সময় স্ক্রিন বদলেছে। আবার দেখুন।" }
                 return withContext(Dispatchers.Default) {
                     val paint = Paint().apply { color = Color.BLACK }
                     val canvas = Canvas(bitmap)

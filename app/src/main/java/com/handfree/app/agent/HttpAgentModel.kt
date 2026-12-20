@@ -146,12 +146,13 @@ class HttpAgentModel(
               "parameters":{
                 "type":"object",
                 "properties":{
-                  "kind":{"type":"string","enum":["tap","tap_point","long_press","type_text","scroll","swipe","back","home","recents","notifications","launch_app","wait"]},
+                  "kind":{"type":"string","enum":["tap","tap_point","long_press","type_text","press_enter","scroll","swipe","back","home","recents","notifications","launch_app","open_url","wait"]},
                   "description":{"type":"string","description":"Briefly describe this step to the user, preferably in Bengali."},
-                  "node_id":{"type":"integer","description":"ID from the latest observation; required for tap, long_press and type_text."},
-                  "text":{"type":"string","description":"Replacement text for type_text. No passwords or submit/newline characters."},
+                  "node_id":{"type":"integer","description":"ID from the latest observation; required for tap, long_press, type_text and press_enter."},
+                  "text":{"type":"string","description":"Replacement text for type_text. No passwords or newline characters."},
                   "direction":{"type":"string","enum":["up","down","left","right"],"description":"For scroll: the direction of content to reveal."},
-                  "package_name":{"type":"string","description":"For launch_app: exact package from the launchable-app list."},
+                  "package_name":{"type":"string","description":"For launch_app: exact package from the launchable-app list (an exact app label is also accepted)."},
+                  "url":{"type":"string","description":"For open_url: a plain http or https page to open directly in the browser."},
                   "start_x":{"type":"number","minimum":0.05,"maximum":0.95},
                   "start_y":{"type":"number","minimum":0.05,"maximum":0.95},
                   "end_x":{"type":"number","minimum":0.05,"maximum":0.95},

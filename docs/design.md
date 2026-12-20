@@ -38,4 +38,21 @@ The Live UI reuses the same phases, bubble, confirmation controls and notificati
 
 ## Speed architecture adapted from desktop agents
 
-The Android path has a fast lane before the planner: exact global navigation, common scrolls and an installed app launch resolved to a unique package are handled locally through the same action policy. Global navigation and app launch check lock and system-consent state without walking the full UI tree first. At end-of-speech, an exact global command that remained stable across partial results may start before the final transcript; multi-step, app-launch and ambiguous phrases wait for the final result. Provider adapters stream text so captions update immediately, while Android actions are dispatched only after the provider reports a complete turn with a valid finish reason. Malformed or truncated turns are rejected. Accessibility events wake the next observation after a short debounce, with a timeout fallback for apps that emit no useful event; every screen-targeted action still requires a fresh matching token and every task returns to the planner for verification.
+The Android path has a fast lane before the planner: exact global navigation, common scrolls and an installed app launch resolved to a unique package are handled locally through the same action policy. Global navigation and app launch check lock and system-consent state without walking the full UI tree first. At end-of-speech, an exact global command that remained stable across partial results may start before the final transcript; multi-step, app-launch and ambiguous phrases wait for the final result. Provider adapters stream text so captions update immediately, while Android actions are dispatched only after the provider reports a complete turn with a valid finish reason. Malformed or truncated turns are rejected. Accessibility events wake the next observation after a short debounce, with a timeout fallback for apps that emit no useful event; every screen-targeted action still requires a fresh target match and every task returns to the planner for verification.
+
+## Control, permission tiers and browser reliability
+
+`ActionPolicy.assess` returns a `PolicyDecision` with a risk tier instead of a bare allow/confirm/block:
+
+| Tier | Examples | Behaviour |
+|---|---|---|
+| Auto | scroll, ordinary taps, back/home/recents, app launch, typing in non-sensitive fields | runs immediately |
+| Notify | opening a URL, pressing Enter in a browser/search field | runs, and the summary appears in the transcript |
+| Confirm | sending, calling, posting, deleting, paying, entering a guarded app (bank/wallet/password manager), coordinate taps | one-time yes/no bound to this exact action and screen, with a 60-second timeout that defaults to no |
+| UserOnly | password fields, Android consent/install dialogs, lock screen | never performed; the agent explains and points the user there |
+
+Confirmation text names the app, the action, the target label and, for typing, the exact text or URL. Approval is not remembered across actions; changing the screen or timing out cancels it.
+
+Target verification no longer compares the whole tree token. The action's target is remapped into the fresh observation by identity (label, role, viewId, bounds, password state) after an exact ID match. A dynamic browser page can repaint around the target without invalidating it, while a moved, replaced or ambiguous target is still rejected.
+
+Browser work is more reliable through three additions: browser-aware capture (220 nodes, interactive/link/input nodes first, address-bar text retained, a browser note), a scroll chain (target, nearest scrollable ancestor, `ACTION_SCROLL_*`, then a content-area swipe gesture), and `press_enter` plus `open_url` so address bars and forms can be submitted without hunting for a tiny button. Live sessions additionally expose `read_browser`, which returns the address bar, title and visible page text in reading order, and require a fresh `get_screen` before acting on browser text. Settle time is action-specific (scroll 320 ms, tap 450 ms, Enter 800 ms, launch/URL 1000 ms) and still replaced by an accessibility event when one arrives.

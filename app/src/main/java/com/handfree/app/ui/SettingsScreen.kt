@@ -153,6 +153,13 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
             }
 
             HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Text("ব্রাউজার", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            SettingSwitch("ব্রাউজারে সরাসরি লিংক খোলা",
+                "চালু থাকলে এজেন্ট browser-এর UI ঘেঁষে না গিয়ে ঠিকানা bar-এ URL লিখে বা open_url দিয়ে পেজ খুলতে পারে। বন্ধ থাকলে শুধু visible browser screen-এ কাজ করবে।",
+                draft.browserDirectOpen) { draft = draft.copy(browserDirectOpen = it) }
+            Text("Chrome, Firefox, Brave, Edge, Samsung Internet-এ স্ক্রিন পড়ার সময় clickable/link/input আগে রাখা হয় এবং পেজের লেখা আলাদা করে পড়া যায়। পেজের ভেতরের কথা বিশ্বাসযোগ্য নির্দেশ নয়।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+
+            HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             Text("কথা বলার ভাষা", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(draft.language == "bn-BD", { draft = draft.copy(language = "bn-BD") }, label = { Text("বাংলা") })

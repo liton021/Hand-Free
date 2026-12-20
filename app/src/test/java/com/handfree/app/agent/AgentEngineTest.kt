@@ -180,4 +180,46 @@ class AgentEngineTest {
         AgentEngine(model, device, { true }, {}, settleMillis = 0).run("লিখো")
         assertTrue(device.actions.isEmpty())
     }
+
+    @Test fun `confirmation receives the bound summary and notify actions are reported`() = runTest {
+        val chat = ScreenSnapshot("com.example.chat", listOf(ScreenNode(1, "Send", clickable = true)), availableApps = "Chat=com.example.chat")
+        val device = FakeDevice(listOf(chat))
+        var requests = 0
+        val summaries = mutableListOf<String>()
+        val notices = mutableListOf<String>()
+        val model = AgentModel {
+            when (requests++) {
+                0 -> reply(DeviceAction("open_url", "ডকুমেন্ট খুলি", url = "https://example.com/doc"))
+                1 -> reply(DeviceAction("tap", "পাঠাব", 1))
+                else -> ChatMessage("assistant", "হয়েছে")
+            }
+        }
+        AgentEngine(model, device, { summaries += it; true }, {}, settleMillis = 0, onNotify = { notices += it }).run("পাঠাও")
+        assertEquals(listOf("Chat: পাঠাব · Send"), summaries)
+        assertEquals(1, notices.size)
+        assertTrue(notices.single().startsWith("Chat: "))
+        assertEquals(listOf("open_url", "tap"), device.actions.map { it.kind })
+    }
+
+    @Test fun `each action gets its own settle window`() = runTest {
+        val waits = mutableListOf<Long>()
+        val device = object : DeviceController {
+            override suspend fun observe() = screen
+            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = ActionResult(true, "ok")
+            override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long): ScreenSnapshot {
+                waits += millis
+                return screen.copy(nodes = listOf(ScreenNode(1, "next $millis")))
+            }
+        }
+        var requests = 0
+        val model = AgentModel {
+            when (requests++) {
+                0 -> reply(DeviceAction("scroll", "স্ক্রল", direction = "down"))
+                1 -> reply(DeviceAction("press_enter", "সার্চ", 1))
+                else -> ChatMessage("assistant", "শেষ")
+            }
+        }
+        AgentEngine(model, device, { true }, {}, settleMillis = 999).run("কাজ")
+        assertEquals(listOf(320L, 800L), waits)
+    }
 }

@@ -30,10 +30,14 @@ class LiveProtocolTest {
             setup.getValue("systemInstruction").jsonObject.getValue("parts").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
         )
         val declarations = setup.getValue("tools").jsonArray.single().jsonObject.getValue("functionDeclarations").jsonArray
-        assertEquals(listOf("perform_action", "get_screen"), declarations.map { it.jsonObject.getValue("name").jsonPrimitive.content })
+        assertEquals(listOf("perform_action", "get_screen", "read_browser"), declarations.map { it.jsonObject.getValue("name").jsonPrimitive.content })
         assertTrue(declarations.all { it.jsonObject.getValue("behavior").jsonPrimitive.content == "BLOCKING" })
         assertTrue(declarations.all { it.jsonObject.containsKey("parametersJsonSchema") })
         assertFalse(declarations.toString().contains("inspect_screen"))
+        val kinds = declarations.first().jsonObject.getValue("parametersJsonSchema").jsonObject
+            .getValue("properties").jsonObject.getValue("kind").jsonObject.getValue("enum").jsonArray
+            .map { it.jsonPrimitive.content }
+        assertTrue(kinds.containsAll(listOf("press_enter", "open_url")))
         val compression = setup.getValue("contextWindowCompression").jsonObject
         assertEquals("52000", compression.getValue("triggerTokens").jsonPrimitive.content)
         assertEquals("8000", compression.getValue("slidingWindow").jsonObject.getValue("targetTokens").jsonPrimitive.content)
