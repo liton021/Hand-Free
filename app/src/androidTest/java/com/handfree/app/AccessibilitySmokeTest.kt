@@ -46,15 +46,6 @@ class AccessibilitySmokeTest {
         shell("settings put secure accessibility_enabled 1")
         waitFor("Accessibility service did not connect") { HandFreeAccessibilityService.current != null }
         instrumentation.runOnMainSync { SessionStore.begin() }
-        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        var last: ScreenSnapshot? = null
-        val deadline = SystemClock.elapsedRealtime() + 15_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            last = capture()
-            if (last.packageName == "com.android.settings" && last.nodes.isNotEmpty()) return
-            SystemClock.sleep(150)
-        }
-        fail("Android Settings screen was not readable: package=${last?.packageName}, nodes=${last?.nodes?.size}, note=${last?.note}")
     }
 
     @After fun disconnectService() {
@@ -66,7 +57,10 @@ class AccessibilitySmokeTest {
     }
 
     @Test fun readsSettingsRejectsStaleTapAndNavigatesHome() = runBlocking {
-        val snapshot = capture()
+        context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val snapshot = waitForSnapshot("Android Display Settings was not readable") {
+            it.packageName == "com.android.settings" && it.nodes.isNotEmpty()
+        }
         assertEquals("com.android.settings", snapshot.packageName)
         assertTrue(snapshot.nodes.any { it.label.isNotBlank() })
         assertTrue(snapshot.availableApps.contains("com.android.settings"))
@@ -90,7 +84,8 @@ class AccessibilitySmokeTest {
     }
 
     @Test fun floatingAssistantWorksWhileAnotherAppIsInFront() {
-        instrumentation.runOnMainSync { SessionStore.speaking("আমি Settings-এর ওপর থেকেও কথা বলতে পারি।") }
+        openFixture()
+        instrumentation.runOnMainSync { SessionStore.speaking("অন্য অ্যাপের ওপর থেকেও কথা বলতে পারি।") }
         waitFor("Floating assistant icon was not visible") { findOverlay("Hand Free ভাসমান আইকন", byDescription = true) }
         assertTrue(findOverlay("Hand Free ভাসমান আইকন", byDescription = true, click = true))
         waitFor("Floating panel did not open") { findOverlay("আবার শুনুন") }
@@ -111,10 +106,8 @@ class AccessibilitySmokeTest {
     }
 
     @Test fun screenshotsMaskPasswordFieldsBeforeLeavingTheDevice() = runBlocking {
-        val testContext = instrumentation.context
-        testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitFor("Test password field did not appear") { capture().nodes.any { it.password } }
-        val snapshot = capture()
+        openFixture()
+        val snapshot = waitForSnapshot("Test password field did not appear") { it.nodes.any { node -> node.password } }
         assertFalse(snapshot.describe().contains("MASK_THIS_PASSWORD"))
         val password = snapshot.nodes.first { it.password }
         val image = withContext(Dispatchers.Main) { HandFreeAccessibilityService.current!!.captureImage(snapshot) }
@@ -128,38 +121,35 @@ class AccessibilitySmokeTest {
     }
 
     @Test fun scrollFallsBackWhenNoScrollableNodeAndPressEnterSubmitsSearch() = runBlocking {
-        // Scroll with no node: Settings exposes scrollable content, so the scroll chain must succeed.
-        val settings = capture()
+        val fixture = openFixture()
+        assertFalse("Fixture must exercise gestures rather than semantic scrolling", fixture.nodes.any { it.scrollable })
+        val list = fixture.nodes.first { it.label == "Gesture-only list" }
         val scrolled = withContext(Dispatchers.Main) {
-            HandFreeAccessibilityService.current!!.act(DeviceAction("scroll", "নিচে স্ক্রল", direction = "down"), settings)
+            HandFreeAccessibilityService.current!!.act(DeviceAction("scroll", "নিচে স্ক্রল", nodeId = list.id, direction = "down"), fixture)
         }
         assertTrue(scrolled.message, scrolled.success)
+        waitFor("The swipe did not move the list") { ScreenFixtureActivity.scrollOffset > 0 }
 
-        val testContext = instrumentation.context
-        testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        val fixture = waitForSnapshot("Search fixture did not appear") { snapshot ->
-            snapshot.nodes.firstOrNull { it.editable && !it.password && it.label.contains("Search") }
-        }
-        val search = fixture.nodes.first { it.editable && !it.password && it.label.contains("Search") }
+        val searchScreen = capture()
+        val search = searchScreen.nodes.first { it.editable && !it.password && it.label.contains("Search fixture") }
         val typed = withContext(Dispatchers.Main) {
-            HandFreeAccessibilityService.current!!.act(DeviceAction("type_text", "লিখছি", search.id, text = "hello"), fixture)
+            HandFreeAccessibilityService.current!!.act(DeviceAction("type_text", "লিখছি", search.id, text = "hello"), searchScreen)
         }
         assertTrue(typed.message, typed.success)
-        val beforeEnter = capture()
+        val beforeEnter = waitForSnapshot("Search text was not set") { it.nodes.any { node -> node.editable && node.label.contains("hello") } }
+        val typedSearch = beforeEnter.nodes.first { it.editable && it.label.contains("hello") }
         val entered = withContext(Dispatchers.Main) {
-            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", search.id), beforeEnter)
+            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", typedSearch.id), beforeEnter)
         }
         assertTrue(entered.message, entered.success)
         waitFor("Search editor action was not delivered") { ScreenFixtureActivity.lastEditorAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
 
-        val password = capture().nodes.firstOrNull { it.password }
-        if (password != null) {
-            val beforePassword = capture()
-            val blocked = withContext(Dispatchers.Main) {
-                HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), beforePassword)
-            }
-            assertFalse(blocked.success)
+        val beforePassword = capture()
+        val password = beforePassword.nodes.first { it.password }
+        val blocked = withContext(Dispatchers.Main) {
+            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), beforePassword)
         }
+        assertFalse(blocked.success)
     }
 
     private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {
@@ -185,15 +175,24 @@ class AccessibilitySmokeTest {
         return snapshot.get()
     }
 
-    private fun waitForSnapshot(message: String, condition: (ScreenSnapshot) -> Any?): ScreenSnapshot {
-        val deadline = SystemClock.elapsedRealtime() + 10_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val snapshot = capture()
-            if (condition(snapshot) != null) return snapshot
-            SystemClock.sleep(150)
+    private fun openFixture(): ScreenSnapshot {
+        val testContext = instrumentation.context
+        testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        return waitForSnapshot("Fixture did not come to the foreground") {
+            it.packageName == testContext.packageName && it.nodes.any { node -> node.label == "Gesture-only list" }
         }
-        fail(message)
-        throw AssertionError(message)
+    }
+
+    private fun waitForSnapshot(message: String, condition: (ScreenSnapshot) -> Boolean): ScreenSnapshot {
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        var snapshot = capture()
+        while (!condition(snapshot) && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(150)
+            snapshot = capture()
+        }
+        assertTrue("$message: ${snapshot.packageName}; ${snapshot.note}; ${snapshot.nodes.take(3).map { it.label }}", condition(snapshot))
+        return snapshot
     }
 
     private fun shell(command: String) {
