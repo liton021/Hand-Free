@@ -174,18 +174,20 @@ class AccessibilitySmokeTest {
         assertTrue(denied.message, denied.message.contains("approval"))
 
         val approval = ActionApproval.request(action, before, SystemClock::elapsedRealtime) { true }
-        val list = before.nodes.first { it.label == "Gesture-only list" }
-        val scrolled = withContext(Dispatchers.Main) {
-            native.act(DeviceAction("scroll", "Scroll the fixture", nodeId = list.id, direction = "down"), before)
+        val editor = before.nodes.first { it.editable && it.label.contains("Search fixture") }
+        val draft = withContext(Dispatchers.Main) {
+            native.act(DeviceAction("type_text", "Change the fixture draft", editor.id, text = "different draft"), before)
         }
-        assertTrue(scrolled.message, scrolled.success)
-        val afterScroll = waitForSnapshot("The fixture did not change") { screen -> screen.nodes.any { it.label == "List scrolled" } }
+        assertTrue(draft.message, draft.success)
+        val afterEdit = waitForSnapshot("The fixture draft did not change") { screen ->
+            screen.nodes.any { it.editable && it.label.contains("different draft") }
+        }
         val stale = withContext(Dispatchers.Main) { native.act(action, before, approval) }
         assertFalse(stale.success)
         assertTrue(stale.message, stale.message.contains("approval"))
-        val freshAction = action.copy(nodeId = afterScroll.nodes.first { it.label == "Send message" }.id)
-        val freshApproval = ActionApproval.request(freshAction, afterScroll, SystemClock::elapsedRealtime) { true }
-        val sent = withContext(Dispatchers.Main) { native.act(freshAction, afterScroll, freshApproval) }
+        val freshAction = action.copy(nodeId = afterEdit.nodes.first { it.label == "Send message" }.id)
+        val freshApproval = ActionApproval.request(freshAction, afterEdit, SystemClock::elapsedRealtime) { true }
+        val sent = withContext(Dispatchers.Main) { native.act(freshAction, afterEdit, freshApproval) }
         assertTrue(sent.message, sent.success)
         val afterSend = waitForSnapshot("The approved message was not sent") { screen -> screen.nodes.any { it.label == "Message sent in fixture" } }
         val repeated = withContext(Dispatchers.Main) { native.act(freshAction, afterSend, freshApproval) }
@@ -219,10 +221,11 @@ class AccessibilitySmokeTest {
         val testContext = instrumentation.context
         testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        return waitForSnapshot("Fixture did not come to the foreground") {
-            it.packageName == testContext.packageName && it.nodes.any { node -> node.label == "Gesture-only list" } &&
-                it.nodes.any { node -> node.focused && node.label.contains("Search fixture") }
-        }
+        fun ready(screen: ScreenSnapshot) = screen.packageName == testContext.packageName &&
+            screen.nodes.any { it.label == "Gesture-only list" } && screen.nodes.any { it.focused && it.label.contains("Search fixture") }
+        waitForSnapshot("Fixture did not come to the foreground", ::ready)
+        automation.waitForIdle(400, 5_000)
+        return waitForSnapshot("Fixture did not settle", ::ready)
     }
 
     private fun waitForSnapshot(message: String, condition: (ScreenSnapshot) -> Boolean): ScreenSnapshot {

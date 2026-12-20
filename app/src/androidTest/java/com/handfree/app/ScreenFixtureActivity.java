@@ -24,6 +24,7 @@ public class ScreenFixtureActivity extends Activity {
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.setPadding(60, 120, 60, 60);
+        screen.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         TextView status = new TextView(this);
         status.setText("Visible test screen");
         screen.addView(status);
