@@ -37,7 +37,10 @@ object ActionPolicy {
 
     fun allowsSwipe(screen: ScreenSnapshot): Boolean = !screen.protectedWindow && !isSystemConsent(screen.packageName) &&
         !isCredentialApp(screen.packageName) && !financeApps.containsMatchIn(screen.packageName) &&
-        screen.packageName !in setOf("com.android.settings", "com.android.systemui", "com.android.vending", "com.sec.android.app.samsungapps")
+        !isRestrictedSettingsScreen(screen) && screen.packageName !in setOf("com.android.systemui", "com.android.vending", "com.sec.android.app.samsungapps")
+
+    private fun isRestrictedSettingsScreen(screen: ScreenSnapshot) = screen.packageName == "com.android.settings" &&
+        screen.observedNodes.any { restrictedSetting.containsMatchIn(it.policyLabels()) }
 
     fun clickTarget(action: DeviceAction, screen: ScreenSnapshot, node: ScreenNode): ScreenNode {
         fun handlesClick(candidate: ScreenNode) = if (action.kind == "tap") candidate.clickable else candidate.longClickable
@@ -64,8 +67,7 @@ object ActionPolicy {
         val systemSettings = screen.packageName == "com.android.settings"
         val systemUi = screen.packageName == "com.android.systemui"
         val appStore = screen.packageName in setOf("com.android.vending", "com.sec.android.app.samsungapps")
-        val restrictedSettings = systemSettings && screen.observedNodes.any { restrictedSetting.containsMatchIn(it.policyLabels()) }
-        if (restrictedSettings && action.usesScreen && action.kind != "scroll") {
+        if (isRestrictedSettingsScreen(screen) && action.usesScreen && action.kind != "scroll") {
             return manual("Installation, device administration, reset and Hand Free access changes are user-only.")
         }
         if (action.kind == "swipe" && !allowsSwipe(screen)) {
@@ -143,13 +145,15 @@ object ActionPolicy {
 }
 
 object VoiceCommands {
+    fun confirmationPrompt(summary: String) = "অনুমতি দেবেন? ${summary.take(1_600)}। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।"
+
     private fun normalize(text: String) = text.lowercase().trim().trim('.', '!', '?', '।', ' ', '၊')
     fun isStop(text: String) = normalize(text) in setOf(
         "stop", "stop now", "stop session", "cancel session", "থামো", "থামুন", "থামাও", "বন্ধ করো", "সেশন বন্ধ করো",
     )
     fun isPause(text: String) = normalize(text) in setOf("pause", "pause session", "বিরতি", "একটু থামো", "অপেক্ষা করো")
     fun approval(text: String): Boolean? = when (normalize(text)) {
-        "yes", "yes confirm", "confirm", "do it", "হ্যাঁ", "হ্যা", "হ্যাঁ করো", "করো", "নিশ্চিত", "নিশ্চিত করছি" -> true
+        "yes", "yes confirm", "হ্যাঁ", "হ্যা", "হ্যাঁ করো" -> true
         "no", "cancel", "don't", "না", "করো না", "বাতিল", "বাতিল করো" -> false
         else -> if (isStop(text)) false else null
     }

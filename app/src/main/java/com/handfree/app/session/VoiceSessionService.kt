@@ -90,7 +90,7 @@ class VoiceSessionService : Service() {
         check(HandFreeAccessibilityService.connected.value) { "ফোনের Accessibility settings থেকে Hand Free চালু করুন।" }
         val configurationError = settings.configurationError()
         if (configurationError == null && settings.voiceEngine == VoiceEngine.GeminiLive) {
-            GeminiLiveSession(settings, AccessibilityDevice()).run()
+            GeminiLiveSession(applicationContext, settings, AccessibilityDevice(), onStop = ::stopSession).run()
             return
         }
         speakReplies = settings.speakReplies
@@ -251,7 +251,7 @@ class VoiceSessionService : Service() {
         val approval = SessionStore.requestApproval(description)
         try {
             val spoken = async {
-                output?.speak("এই কাজটি করব: $description। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।")
+                output?.speak(VoiceCommands.confirmationPrompt(description))
                 delay(450)
                 repeat(3) {
                     val text = listen(2) ?: return@async false

@@ -19,6 +19,6 @@ internal fun AccessibilityNodeInfo.isCredentialField(): Boolean {
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
         else -> false
     }
-    val metadata = "${viewIdResourceName.orEmpty().substringAfterLast('/')} ${hintText.orEmpty()} ${contentDescription.orEmpty()}"
+    val metadata = "${viewIdResourceName.orEmpty().substringAfterLast('/')} ${hintText ?: ""} ${contentDescription ?: ""}"
     return secureInput || credentialHint.containsMatchIn(camelCase.replace(metadata, "$1 $2").replace('_', ' '))
 }

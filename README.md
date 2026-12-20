@@ -25,7 +25,7 @@ Settings-এ **ভয়েস ইঞ্জিন → Gemini Live** বেছে
 - **কাজ ও উত্তর** সংযোগের Google Gemini provider, default base URL (`https://generativelanguage.googleapis.com/v1beta`) ও API key Live সেশনে ব্যবহৃত হয়। আলাদা ভিশন/কণ্ঠ key লাগে না; Live model ID (default `gemini-4-live`), কণ্ঠ (default `Kore`) ও context budget (default 65000 tokens) বদলানো যায়।
 - মাইক্রোফোনের 16 kHz PCM অডিও ধারাবাহিকভাবে Google Live সেশনে যায় এবং মডেলের 24 kHz কণ্ঠ অডিও ফোনে বাজে। কথা শোনা, উত্তর দেওয়া ও স্ক্রিন বোঝা একই সংযোগে হয়; "থামো" ও "বিরতি" ছাড়া নির্দেশ Live মডেলই বোঝে।
 - স্ক্রিনের ফ্রেম (Android 11+) কেবল সক্রিয় সেশনে, স্ক্রিন বদলালে এবং নিজের অ্যাপ বা locked screen বাদ দিয়ে ধীর হারে (প্রায় ১ সেকেন্ড অন্তর) JPEG হিসেবে পাঠানো হয়; screenshot-এ password অংশ ঢাকা থাকে। ফ্রেম বন্ধ থাকলে বা Android 8–10-এ `get_screen` tool দিয়ে শুধু Accessibility tree পড়া হয়।
-- Live মডেল `perform_action` (একবারে ঠিক একটি কাজ) ও `get_screen` tool ডাকতে পারে। প্রতিটি কাজের আগে অ্যাপ fresh observation ও local `ActionPolicy` যাচাই করে; password field বা system consent ব্লক থাকে এবং সংবেদনশীল কাজে হ্যাঁ/না চাওয়া হয়। ভাসমান প্যানেল/হোম স্ক্রিনের বোতাম অথবা "হ্যাঁ/না" বলে নিশ্চিত করা যায়।
+- Live মডেল `perform_action` (একবারে একটি কাজ), `get_screen` ও `read_browser` tool ডাকতে পারে। সংবেদনশীল কাজের হ্যাঁ/না ভাসমান প্যানেলে আসে। সেই সময় Live অডিও থামে; ফোনের TTS প্রশ্নটি বলে এবং সমর্থিত on-device speech recognition উত্তর শোনে। ভাষা প্যাক বা on-device recognition না থাকলে ভাসমান প্যানেলের হ্যাঁ/না বোতাম ব্যবহার করুন।
 - Context budget-এর ৮০%-এ পৌঁছালে, server `goAway` পাঠালে বা inactivity/network-এ সংযোগ বন্ধ হলে সেশন নিজে থেকেই আবার শুরু হয়। আগের লক্ষ্য, চলমান অ্যাপ, সাম্প্রতিক কাজ ও কথোপকথন এবং অপেক্ষমাণ অনুমতি একটি সংক্ষিপ্ত handoff brief হিসেবে নতুন সেশনে যায়; অডিও রিপ্লে করা হয় না। Server-side context compression ও session resumption handle-ও চেষ্টা করা হয়।
 - বিরতি দিলে বা সেশন থামালে মাইক্রোফোন স্ট্রিম বন্ধ হয়, Live socket বন্ধ হয় এবং স্ক্রিন ফ্রেম পাঠানো বন্ধ থাকে। Live মোডে classic mode-এর local instant commands ও আলাদা cloud TTS ব্যবহার হয় না; configuration অসম্পূর্ণ থাকলে বা মডেল চালু না হলে আগের মতো local fast commands-এ ফিরে যায়।
 
@@ -35,18 +35,17 @@ Live API-র মডেল নাম, কণ্ঠ ও feature support Google acc
 
 - বাংলা বা ইংরেজিতে বলুন; মূল মডেল উত্তর ও কাজের ধাপ ঠিক করবে।
 - অ্যাপ খোলা, ট্যাপ/লং প্রেস, লেখা বসানো, Enter (`press_enter`), স্ক্রল/সোয়াইপ, ব্যাক, হোম, রিসেন্টস, নোটিফিকেশন ও সরাসরি URL খোলা (`open_url`) সমর্থিত।
-- একবারে একটি action; পরের সিদ্ধান্তের আগে নতুন observation। Screen-এর অন্য অংশ বদলালেও একই target থাকলে কাজ চলে; target সরে/বদলালে বা একই রকম একাধিক element থাকলে প্রত্যাখ্যান করা হয়।
+- একবারে একটি action; পরের সিদ্ধান্তের আগে নতুন observation। সাধারণ node action-এ app/window, tree path, label, role, view ID, bounds ও target state মিলতে হয়; অন্য অংশ বদলালে target-এর ID পাল্টালেও কাজ চলে। Confirmation ও coordinate action-এ পুরো পর্যবেক্ষণ মেলে।
 - `inspect_screen` tool দিয়ে মূল মডেল চাইতে পারে: “এই ছবিতে কী আছে?”, “সার্চ বাটন কোথায়?”। ছবি আগেভাগে বা প্রতিটি ধাপে স্বয়ংক্রিয়ভাবে upload হয় না।
 - ছবিতে দেখা কিন্তু UI tree-তে না থাকা target-এর জন্য normalized coordinate tap আছে; এর আগে fresh visual inspection ও ব্যবহারকারীর confirmation লাগে।
-- পাঠানো, কল, কেনা বা মোছার মতো কাজে model flag ও UI label অনুযায়ী confirmation চাওয়া হয়।
-- চার স্তরের নীতি: **স্বয়ংক্রিয়** (স্ক্রল, সাধারণ ট্যাপ), **জানানো** (URL খোলা, browser-এ Enter), **হ্যাঁ/না** (পাঠানো, কল, পেমেন্ট, ব্যাংক/ওয়ালেট/পাসওয়ার্ড অ্যাপে ট্যাপ বা লেখা) এবং **শুধু আপনি** (password/PIN/OTP, Android consent/install, lock screen)। হ্যাঁ/না নির্দিষ্ট action ও screen-এর সঙ্গে বাঁধা, ৬০ সেকেন্ডে বাতিল হয় এবং default উত্তর “না”।
+- চার স্তরের নীতি: **Auto** (সাধারণ ট্যাপ ও স্ক্রল), **Notify** (অ্যাপ বা URL খোলা, browser address bar-এ Enter), **Confirm** (প্রতিবার মেসেজ পাঠানো বা ফোন করা, মোছা, ব্যাংক/ওয়ালেটে তথ্য পূরণ) এবং **UserOnly** (চূড়ান্ত পেমেন্ট বা টাকা পাঠানো, password/PIN/OTP, Android permission ও APK installation, Hand Free Accessibility access, device admin ও factory reset)। হ্যাঁ/না নির্দিষ্ট action ও screen-এর জন্য একবার কাজে লাগে; ৬০ সেকেন্ডে উত্তর না পেলে কাজ বাতিল হয়।
 
 ## ব্রাউজার ও স্ক্রল
 
 - Chrome, Firefox, Brave, Edge, Samsung Internet চেনা হয়: স্ক্রিন পড়ায় ২২০টি node পর্যন্ত যায় এবং clickable/link/input/scrollable element আগে রাখা হয়, তাই দরকারি লিংক truncation-এ হারায় না।
-- Scroll করার চেষ্টা ক্রমে: target scrollable node → নিকটতম scrollable parent → Android scroll action → content area-তে swipe gesture। web content node না দিলেও swipe কাজ করবে।
-- Address bar বা search box-এ লিখে `press_enter`; নির্দিষ্ট পেজে যেতে `open_url` (Settings-এ বন্ধ করা যায়)। Browser UI না ঘেঁষে পেজ খোলা যায়।
-- Live মোডে `read_browser` tool পেজের address bar, title ও দৃশ্যমান লেখা ক্রম অনুযায়ী দেয়; browser-এ লেখায় কাজ করার আগে fresh `get_screen` লাগে।
+- Scroll করার চেষ্টা ক্রমে: target → নিকটতম scrollable parent → Android forward/backward scroll → নিরাপদ content area-তে swipe gesture।
+- Focus করা address bar বা search box-এ `press_enter` (Android 11+ এবং app Enter action দিলেই)। নির্দিষ্ট HTTP(S) পেজে `open_url` দিয়ে যাওয়া যায়; Settings-এ বন্ধ করা যায়।
+- Live মোডে `read_browser` পেজের address bar, title ও দৃশ্যমান লেখা দেয়। প্রতিটি on-screen browser action-এর আগে fresh `get_screen` লাগে।
 - Action অনুযায়ী settle সময় বদলায় (scroll ছোট, page launch বড়), তাই দ্রুত কাজ দ্রুত এবং ধীর কাজ অসম্পূর্ণ observation ছাড়া হয়।
 
 সেশন শুরু করার পর অন্য অ্যাপে গেলেও microphone foreground service চলে। **ভাসমান আইকন টেনে সরানো যায়**; চাপলে বর্তমান অবস্থা, বলা উত্তর, আবার শুনুন, বিরতি, confirmation ও থামানোর কন্ট্রোল খোলে। **আবার শুনুন** চলমান AI request/কাজ/উত্তর থামিয়ে নতুন নির্দেশ শোনে। Notification-এও আবার শোনা, বিরতি ও থামানোর ব্যবস্থা আছে।
@@ -58,7 +57,7 @@ Freefall-এর মতো দ্রুত feedback পাওয়ার জন�
 - **Instant commands:** `হোমে যাও`, `পেছনে যাও`, `সাম্প্রতিক অ্যাপ দেখাও`, `নোটিফিকেশন দেখাও`, `নিচে স্ক্রল করো`, `উপরে স্ক্রল করো` এবং ইনস্টল করা অ্যাপের পরিষ্কার নাম দিয়ে `open YouTube`/`YouTube খোলো`-এর মতো নির্দেশ model/API-তে না গিয়ে সরাসরি Accessibility দিয়ে চলে। Global navigation ও app launch-এ পুরো UI tree পড়ার আগে lock ও system-consent সুরক্ষা যাচাই হয়; scrollable UI প্রকাশ না করলেও native swipe fallback আছে; app শুধু launchable তালিকায় থাকা হুবহু নাম মিললেই খোলে, না মিললে অনিশ্চিত অনুরোধ planner-এ যায়। একাধিক কাজ জোড়া থাকলে (`নিচে স্ক্রল করো এবং YouTube খুলো`) planner path-এ যায়।
 - **Early voice path:** speech recognizer একই partial transcript অন্তত দুইবার দিলে এবং end-of-speech সংকেত এলে কেবল হুবহু global navigation (`go home`, `পেছনে যাও` ইত্যাদি) final transcript-এর আগেই কাজ শুরু করে। দীর্ঘ, app launch বা দ্ব্যর্থক বাক্য partial থেকে চালানো হয় না।
 - **Streaming provider path:** Google Gemini `streamGenerateContent` এবং OpenAI-compatible `chat/completions` stream ব্যবহার করে। উত্তর লেখা আসার সঙ্গে সঙ্গে ভাসমান bubble, activity ও notification-এ দেখা যায়। Provider `finishReason` দিয়ে turn সম্পূর্ণ ঘোষণা করার পরেই ঠিক একটি complete `perform_action` tool safety gate-এর মধ্য দিয়ে চালানো হয়; অসম্পূর্ণ বা malformed stream, finishReason ছাড়া tool call এবং একাধিক action সব প্রত্যাখ্যাত হয়। Stream সমর্থন না থাকলে compatibility fallback non-streaming request করে।
-- **Event-driven settling:** target-ভিত্তিক প্রতিটি action-এর আগে fresh Accessibility observation ও token মিলিয়ে দেখা হয়। action-এর পর Accessibility event এলে অল্প debounce-এর সঙ্গে পরের observation হয়; event না এলে ছোট timeout fallback থাকে। ফলে প্রতিটি ধাপে অপ্রয়োজনীয় fixed delay জমে না। `wait` action শেষে সরাসরি নতুন observation নেওয়া হয়।
+- **Event-driven settling:** Android action-এর পর Accessibility event এলে অল্প debounce-এর সঙ্গে পরের observation হয়; event না এলে action অনুযায়ী timeout-এর পর আবার দেখা হয়। `wait` action শেষে সরাসরি নতুন observation নেওয়া হয়।
 - **Quiet completion:** উত্তর ডিফল্টে লেখা ও নোটিফিকেশনে থাকে; TTS চালু না থাকলে উত্তর শোনানোর জন্য অপেক্ষা করে microphone আটকে থাকে না। চালু করলে TTS শেষ হওয়া পর্যন্ত অপেক্ষা করে এবং ব্যর্থ হলে সেটিংস অনুযায়ী ফোনের TTS ব্যবহারের চেষ্টা করে।
 - **Fresh completion:** action চালানো মানেই কাজ শেষ বলা হয় না। পরের screen observation model-এ ফিরে যায়; model নতুন screen দেখে পরের ধাপ বা সংক্ষিপ্ত উত্তর দেয়।
 
@@ -72,7 +71,7 @@ Desktop Freefall-এর continuous screen stream Android-এ সরাসরি 
 
 [Android workflow](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) `main` push ও pull request-এ unit test, Android lint, debug APK এবং instrumentation APK compile করে। সফল run-এর Artifacts থেকে **`hand-free-debug.apk`** নামান। বর্তমান source v0.3.0 debug preview; production release signing এখনও কনফিগার করা হয়নি।
 
-**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ main UI, তিন ভূমিকায় provider settings, Keystore-এ তিনটি সংযোগ রাখা, Live voice settings, অন্য অ্যাপের ওপর bubble control, screen reading, stale-target rejection, screenshot password masking এবং home navigation পরীক্ষা চলে। Screenshot ও রিপোর্টও upload হয়। Provider protocol, stream সম্পূর্ণ হওয়ার নিয়ম, local command matching, setting validation, image routing, speech audio format ও Live WebSocket protocol/handoff memory-র unit test fake server/key ব্যবহার করে; CI আসল AI account-এর খরচ করে না এবং আসল Gemini Live সেশন চালায় না।
+**Run workflow → phone_tests** চালু করলে Android 15 emulator-এ settings ও overlay, screen reading, stale target/approval rejection, home navigation, password ও OTP masking, swipe fallback এবং Enter চালানো পরীক্ষা হয়। Enter ও swipe-এর test আলাদা fixture app-এ চলে। Provider protocol test fake server/key ব্যবহার করে; CI আসল Gemini Live সেশন চালায় না।
 
 ## ফোনে শুরু করুন
 

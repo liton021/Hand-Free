@@ -41,7 +41,7 @@ class ActionPolicyTest {
     }
 
     @Test fun `protected Android settings and icons in messaging apps do not depend on the model flag`() {
-        val chat = ScreenSnapshot("com.whatsapp", listOf(ScreenNode(1, "»,", clickable = true)))
+        val chat = ScreenSnapshot("com.whatsapp", listOf(ScreenNode(1, "", clickable = true)))
         val tap = DeviceAction("tap", "Click", 1)
         assertEquals(ActionRisk.Confirm, ActionPolicy.assess(tap, chat).risk)
         val settings = ScreenSnapshot("com.android.settings", listOf(
@@ -77,6 +77,7 @@ class ActionPolicyTest {
         assertEquals(true, VoiceCommands.approval("হ্যাঁ"))
         assertEquals(false, VoiceCommands.approval("না"))
         assertNull(VoiceCommands.approval("মনে হয়"))
+        assertNull(VoiceCommands.approval("করো"))
     }
 
     @Test fun `risk tiers separate navigation notify confirm and user-only work`() {

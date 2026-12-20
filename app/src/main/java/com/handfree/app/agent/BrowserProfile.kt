@@ -12,7 +12,7 @@ data class BrowserProfile(
     companion object {
         private val known = listOf(
             "com.android.chrome", "org.chromium.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary",
-            "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.focus",
+            "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix", "org.mozilla.focus",
             "com.brave.browser", "com.microsoft.emmx", "com.sec.android.app.sbrowser",
             "com.opera.browser", "com.opera.mini.native", "com.duckduckgo.mobile.android",
         )
@@ -31,7 +31,7 @@ data class BrowserProfile(
         }
 
         fun isAddressBar(packageName: String, node: ScreenNode): Boolean =
-            find(packageName).isBrowser && node.viewId.startsWith("$packageName:id/") &&
+            packageName in known && node.viewId.startsWith("$packageName:id/") &&
                 node.viewId.substringAfterLast('/') in addressIds
     }
 }

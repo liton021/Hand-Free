@@ -255,7 +255,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (action.kind == "scroll") {
             authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
             clearPendingScreenEvents()
-            return scrollWithFallback(fresh, target, action.direction!!)
+            return scrollWithFallback(fresh, target, action.direction!!, approval != null)
         }
         val selected = checkNotNull(target)
         val effective = if (action.kind in setOf("tap", "long_press")) {
@@ -301,7 +301,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     private fun setText(node: AccessibilityNodeInfo, text: String, screen: ScreenSnapshot, target: ScreenNode): ActionResult {
         if (!node.isEditable) return ActionResult(false, "Target is not an editable field.")
-        if (BrowserProfile.isAddressBar(screen.packageName, target) && unsafeBrowserAddress.containsMatchIn(text.trim())) {
+        if (BrowserProfile.isAddressBar(screen.packageName, target) && !isWebAddressOrQuery(text)) {
             return ActionResult(false, "Use only search text or a web URL in the browser address bar.")
         }
         if (node.text?.toString() == text) return ActionResult(true, "The field already contains this text.")
@@ -312,18 +312,26 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     private fun pressEnter(node: AccessibilityNodeInfo, screen: ScreenSnapshot, target: ScreenNode): ActionResult {
         if (!node.isEditable || !node.isFocused) return ActionResult(false, "Tap the editable field to focus it before using Enter.")
-        if (BrowserProfile.isAddressBar(screen.packageName, target) && unsafeBrowserAddress.containsMatchIn(node.text.orEmpty().trim())) {
+        if (BrowserProfile.isAddressBar(screen.packageName, target) && !isWebAddressOrQuery(node.text?.toString().orEmpty())) {
             return ActionResult(false, "Use only search text or a web URL in the browser address bar.")
         }
-        if (Build.VERSION.SDK_INT >= 30 && node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return result(true)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val enter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            if (node.actionList.any { it.id == enter } && node.performAction(enter)) return result(true)
+        }
         return ActionResult(false, "This field does not expose Enter. Use a visible Search or Go button, or ask the user.")
+    }
+
+    private fun isWebAddressOrQuery(text: String): Boolean {
+        val scheme = browserScheme.find(text.trim())?.value?.lowercase()
+        return text.none { it.isISOControl() } && (scheme == null || scheme == "http:" || scheme == "https:")
     }
 
     /**
      * Scroll chain: the target (or nearest scrollable ancestor) gets the semantic scroll action;
      * if the page exposes no scrollable node, a gesture swipe inside the content area still scrolls.
      */
-    private suspend fun scrollWithFallback(screen: ScreenSnapshot, target: ScreenNode?, direction: String): ActionResult {
+    private suspend fun scrollWithFallback(screen: ScreenSnapshot, target: ScreenNode?, direction: String, confirmed: Boolean): ActionResult {
         val scrollAction = when (direction) {
             "up" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
             "down" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
@@ -362,6 +370,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (!screen.sameWindowAs(fresh) || (target != null && fresh.remap(target) == null)) {
             return ActionResult(false, "The app or scroll target changed. Re-observe.")
         }
+        if (confirmed && !screen.sameCompleteScreenAs(fresh)) return ActionResult(false, "The screen changed after approval. Re-observe.")
         if (!ActionPolicy.allowsSwipe(fresh)) return ActionResult(false, "Android did not expose safe scrolling on this screen. Ask the user to scroll.")
         val content = contentArea(fresh)
         val area = gestureBounds?.let { bounds ->
@@ -381,7 +390,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     private fun AccessibilityNodeInfo.performScroll(actionId: Int): Boolean =
         isVisibleToUser && isEnabled && !isEditable && !isCredentialField() &&
-            !className.orEmpty().endsWith("SeekBar") && actionList.any { it.id == actionId } && performAction(actionId)
+            className?.endsWith("SeekBar") != true && actionList.any { it.id == actionId } && performAction(actionId)
 
     private fun nearestScrollableParent(node: AccessibilityNodeInfo, screen: ScreenSnapshot): AccessibilityNodeInfo? {
         var parent = node.parent
@@ -563,7 +572,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val MAX_TREE_VISITS = 2_000
-        private val unsafeBrowserAddress = Regex("(?i)^(javascript|data|intent|file|content|android-app|chrome|about):")
+        private val browserScheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
         private val connection = MutableStateFlow(false)
         val connected = connection.asStateFlow()
         var current: HandFreeAccessibilityService? = null

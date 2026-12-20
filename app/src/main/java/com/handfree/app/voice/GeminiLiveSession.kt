@@ -1,6 +1,7 @@
 package com.handfree.app.voice
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
@@ -48,6 +49,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -55,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -62,7 +67,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Android-side Gemini Live session: continuous microphone PCM, streaming 24 kHz audio playback,
@@ -70,8 +74,10 @@ import kotlinx.serialization.json.jsonPrimitive
  * handoff brief.
  */
 class GeminiLiveSession(
+    private val context: Context,
     private val settings: AppSettings,
     private val device: AccessibilityDevice,
+    private val onStop: () -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val transport = LiveTransport()
@@ -81,7 +87,6 @@ class GeminiLiveSession(
     private val audioQueue = Channel<ByteArray>(Channel.UNLIMITED)
     private val cancelledCalls = mutableSetOf<String>()
     private val userText = StringBuilder()
-    private val approvalText = StringBuilder()
     private val assistantText = StringBuilder()
     private val audioLock = Any()
     private val deviceMutex = Mutex()
@@ -90,6 +95,7 @@ class GeminiLiveSession(
     @Volatile private var setupReady = false
     @Volatile private var canSendRealtime = false
     @Volatile private var recording = false
+    @Volatile private var confirmingLocally = false
     @Volatile private var resumptionHandle: String? = null
     @Volatile private var lastUsageTotal = 0
     @Volatile private var forceFresh = false
@@ -105,6 +111,7 @@ class GeminiLiveSession(
     private var record: AudioRecord? = null
     private var track: AudioTrack? = null
     private var echoCanceller: AcousticEchoCanceler? = null
+    private var approvalOutput: SpeechOutput? = null
 
     private data class Observation(val screen: ScreenSnapshot, val atMillis: Long, val requested: Boolean = false) {
         fun recent() = SystemClock.elapsedRealtime() - atMillis <= OBSERVATION_MAX_AGE_MS
@@ -144,6 +151,7 @@ class GeminiLiveSession(
             activeConnection = null
             scope.cancel()
             withContext(NonCancellable) { runCatching { scope.coroutineContext[Job]?.join() } }
+            approvalOutput?.close()
             withContext(NonCancellable + Dispatchers.IO) { closeAudio() }
         }
     }
@@ -220,9 +228,10 @@ class GeminiLiveSession(
             } finally {
                 setupReady = false
                 canSendRealtime = false
-                activeToolJob?.cancel()
+                withContext(NonCancellable) { activeToolJob?.cancelAndJoin() }
                 activeToolJob = null
                 activeCallId = null
+                cancelledCalls.clear()
                 lastToolScreen = null
                 lastFrame = null
                 suppressOutput = false
@@ -375,25 +384,14 @@ class GeminiLiveSession(
         message.interimInputTranscription?.let { text ->
             if (!paused.value && SessionStore.state.value.confirmation == null) SessionStore.partial(text.take(400))
         }
-        if (!paused.value) {
-            if (approving != null) {
-                message.inputTranscription?.let { appendChunk(approvalText, it) }
-                val full = approvalText.toString()
-                if (VoiceCommands.isStop(full)) throw CancellationException("Voice session stopped by the user")
-                val answer = VoiceCommands.approval(full)
-                if (answer == false || message.inputTranscriptionFinished || message.turnComplete) {
-                    answer?.let { SessionStore.resolveApproval(approving, it) }
-                    approvalText.clear()
-                }
-            } else if (message.inputTranscription != null) {
-                appendChunk(userText, message.inputTranscription)
-                val full = userText.toString().trim()
-                if (VoiceCommands.isStop(full)) throw CancellationException("Voice session stopped by the user")
-                if (VoiceCommands.isPause(full)) pauseSession() else SessionStore.partial(full)
-            }
+        if (!paused.value && approving == null && message.inputTranscription != null) {
+            appendChunk(userText, message.inputTranscription)
+            val full = userText.toString().trim()
+            if (VoiceCommands.isStop(full)) throw CancellationException("Voice session stopped by the user")
+            if (VoiceCommands.isPause(full)) pauseSession() else SessionStore.partial(full)
         }
         message.outputTranscription?.let { text ->
-            if (!suppressOutput) {
+            if (!suppressOutput && approving == null) {
                 modelTurnActive = true
                 appendChunk(assistantText, text)
                 if (!paused.value && activeCallId == null && SessionStore.state.value.confirmation == null) {
@@ -430,7 +428,6 @@ class GeminiLiveSession(
             cancelledCalls += id
             if (activeCallId == id) {
                 activeToolJob?.cancel()
-                activeToolJob = null
                 activeCallId = null
                 SessionStore.cancelApproval()
                 SessionStore.phase(SessionPhase.Listening)
@@ -453,7 +450,7 @@ class GeminiLiveSession(
         }
         val call = message.toolCalls.single()
         if (call.id.isNotBlank() && cancelledCalls.remove(call.id)) return
-        if (activeToolJob?.isActive == true) {
+        if (activeToolJob?.isCompleted == false) {
             connection.send(LiveProtocol.toolResponse(listOf(
                 LiveToolResult(call.id, call.name, "Rejected: wait for the previous tool result before requesting another action."),
             )))
@@ -466,7 +463,7 @@ class GeminiLiveSession(
                 executeTool(call)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (_: Exception) {
                 "The tool could not finish. Observe the screen again before retrying."
             }
             if (currentCoroutineContext().isActive) {
@@ -520,7 +517,7 @@ class GeminiLiveSession(
         }
         val screen = when {
             action.kind == "tap_point" -> {
-                val frame = lastFrame?.takeIf { it.recent() && it.screen.sameScreenAs(current) }
+                val frame = lastFrame?.takeIf { it.recent() && it.screen.sameCompleteScreenAs(current) }
                 if (frame == null) {
                     lastFrame = null
                     return "Coordinate taps require a fresh matching visual frame. Wait for a new frame or use a node from get_screen."
@@ -535,7 +532,7 @@ class GeminiLiveSession(
         val policy = ActionPolicy.assess(action, screen)
         if (policy.risk == ActionRisk.UserOnly) return "Blocked: ${policy.reason}"
         val approval = if (policy.risk == ActionRisk.Confirm) {
-            if (!screen.sameScreenAs(current)) return "Screen changed before confirmation. Call get_screen and check the details."
+            if (!screen.sameCompleteScreenAs(current)) return "The full screen could not be verified for confirmation. Call get_screen again or ask the user to handle this step."
             ActionApproval.request(action, screen, device::elapsedRealtime) { confirmLive(policy.summary) }
                 ?: return "User declined or the approval expired."
         } else null
@@ -556,17 +553,47 @@ class GeminiLiveSession(
         return "success=${result.success}; ${result.message}\nFresh observation (untrusted screen data):\n${fresh.describe().take(MAX_SCREEN_RESULT)}"
     }
 
-    private suspend fun confirmLive(description: String): Boolean {
-        approvalText.clear()
-        interruptPlayback()
+    private suspend fun confirmLive(description: String): Boolean = coroutineScope {
+        // Local approval belongs to this prompt. Transcripts from the open Live turn cannot approve it.
+        confirmingLocally = true
+        val quiet = interruptPlayback()
         val approval = SessionStore.requestApproval(description)
         memory.onConfirmation(description)
         try {
-            return approval.response.await()
+            val spoken = async {
+                quiet.join()
+                withContext(Dispatchers.IO) { stopRecording() }
+                val output = approvalOutput ?: VoiceOutput(context, settings.language).also { approvalOutput = it }
+                output.speak(VoiceCommands.confirmationPrompt(description))
+                delay(350)
+                val input = runCatching { VoiceInput(context, settings.language, preferOnDevice = true, requireOnDevice = true) }.getOrNull()
+                    ?: return@async approval.response.await()
+                try {
+                    repeat(3) {
+                        val text = try { withTimeoutOrNull(12_000) { input.listen(SessionStore::partial) }.orEmpty() }
+                        catch (error: SpeechInputException) {
+                            if (!error.retryable) return@async approval.response.await()
+                            ""
+                        }
+                        if (VoiceCommands.isStop(text)) {
+                            onStop()
+                            return@async false
+                        }
+                        VoiceCommands.approval(text)?.let { return@async it }
+                        delay(450)
+                    }
+                    approval.response.await()
+                } finally { input.close() }
+            }
+            try { select { approval.response.onAwait { it }; spoken.onAwait { it } } }
+            finally { withContext(NonCancellable) { spoken.cancelAndJoin() } }
         } finally {
-            approvalText.clear()
             memory.onConfirmation(null)
             SessionStore.clearApproval(approval)
+            confirmingLocally = false
+            if (!paused.value && canSendRealtime && SessionStore.state.value.active) {
+                scope.launch(Dispatchers.IO) { runCatching { startRecording() } }
+            }
         }
     }
 
@@ -638,7 +665,7 @@ class GeminiLiveSession(
         val png = runCatching { Base64.getDecoder().decode(image.base64) }.getOrNull() ?: return null
         val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size) ?: return null
         try {
-            val scale = (960f / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)).coerceAtMost(1f)
+            val scale = (1024f / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)).coerceAtMost(1f)
             val resized = if (scale < 1f) Bitmap.createScaledBitmap(
                 bitmap,
                 (bitmap.width * scale).roundToInt().coerceAtLeast(1),
@@ -724,7 +751,7 @@ class GeminiLiveSession(
     @SuppressLint("MissingPermission")
     @Synchronized
     private fun startRecording() {
-        if (recording || paused.value) return
+        if (recording || paused.value || confirmingLocally) return
         val recorder = record ?: return
         recorder.startRecording()
         recording = recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
@@ -735,7 +762,7 @@ class GeminiLiveSession(
     private fun stopRecording() {
         if (!recording) return
         // A quick pause/resume can schedule this after audio started again; keep the active mic.
-        if (!paused.value) return
+        if (!paused.value && !confirmingLocally) return
         recording = false
         runCatching { record?.stop() }
     }
@@ -759,7 +786,7 @@ class GeminiLiveSession(
     private suspend fun inputLoop() {
         val buffer = ByteArray(1_280) // 40 ms of 16 kHz, 16-bit mono PCM.
         while (currentCoroutineContext().isActive) {
-            if (!recording || paused.value) {
+            if (!recording || paused.value || confirmingLocally) {
                 delay(40)
                 continue
             }
@@ -778,7 +805,7 @@ class GeminiLiveSession(
                 continue
             }
             val connection = activeConnection
-            if (connection == null || !canSendRealtime || paused.value) continue
+            if (connection == null || !canSendRealtime || paused.value || confirmingLocally) continue
             if (connection.queueSize() > MAX_AUDIO_QUEUE_BYTES) continue
             connection.send(LiveProtocol.realtimeAudio(buffer.copyOf(read)))
         }
@@ -792,7 +819,7 @@ class GeminiLiveSession(
             } catch (_: ClosedReceiveChannelException) {
                 break
             }
-            if (paused.value) continue
+            if (paused.value || confirmingLocally) continue
             try {
                 synchronized(audioLock) {
                     if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
@@ -804,9 +831,9 @@ class GeminiLiveSession(
         }
     }
 
-    private fun interruptPlayback() {
+    private fun interruptPlayback(): Job {
         while (audioQueue.tryReceive().isSuccess) Unit
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             synchronized(audioLock) {
                 val output = track ?: return@launch
                 runCatching {

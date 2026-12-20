@@ -148,7 +148,7 @@ class HttpAgentModel(
                 "properties":{
                   "kind":{"type":"string","enum":["tap","tap_point","long_press","type_text","press_enter","scroll","swipe","back","home","recents","notifications","launch_app","open_url","wait"]},
                   "description":{"type":"string","description":"Briefly describe this step to the user, preferably in Bengali."},
-                  "node_id":{"type":"integer","description":"ID from the latest observation; required for tap, long_press, type_text and press_enter."},
+                  "node_id":{"type":"integer","description":"ID from the latest observation. Required for tap, long_press, type_text and press_enter; optional for scroll. Omit for other actions."},
                   "text":{"type":"string","description":"Replacement text for type_text. No passwords or newline characters."},
                   "direction":{"type":"string","enum":["up","down","left","right"],"description":"For scroll: the direction of content to reveal."},
                   "package_name":{"type":"string","description":"For launch_app: exact package from the launchable-app list (an exact app label is also accepted)."},
@@ -157,9 +157,9 @@ class HttpAgentModel(
                   "start_y":{"type":"number","minimum":0.05,"maximum":0.95},
                   "end_x":{"type":"number","minimum":0.05,"maximum":0.95},
                   "end_y":{"type":"number","minimum":0.05,"maximum":0.95},
-                  "x":{"type":"number","minimum":0.01,"maximum":0.99,"description":"For tap_point only: normalized full-screen x; requires a fresh inspect_screen result and user confirmation."},
-                  "y":{"type":"number","minimum":0.01,"maximum":0.99,"description":"For tap_point only: normalized full-screen y."},
-                  "sensitive":{"type":"boolean","description":"True for sending, calling, paying, buying, posting, deleting or changing security settings."}
+                  "x":{"type":"number","minimum":0.05,"maximum":0.95,"description":"For tap_point only: normalized full-screen x; requires a fresh inspect_screen result and user confirmation."},
+                  "y":{"type":"number","minimum":0.05,"maximum":0.95,"description":"For tap_point only: normalized full-screen y."},
+                  "sensitive":{"type":"boolean","description":"True for sending, calling, posting, deleting, non-search form submission or sensitive settings changes. Payment submission is user-only."}
                 },
                 "required":["kind","description"],
                 "additionalProperties":false

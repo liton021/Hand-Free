@@ -34,7 +34,6 @@ data class LiveServerMessage(
     val setupComplete: Boolean = false,
     val audio: List<LiveAudioChunk> = emptyList(),
     val inputTranscription: String? = null,
-    val inputTranscriptionFinished: Boolean = false,
     val interimInputTranscription: String? = null,
     val outputTranscription: String? = null,
     val interrupted: Boolean = false,
@@ -252,8 +251,6 @@ object LiveProtocol {
             setupComplete = root["setupComplete"] != null,
             audio = audio,
             inputTranscription = server?.get("inputTranscription")?.textValue(),
-            inputTranscriptionFinished = (server?.get("inputTranscription") as? JsonObject)
-                ?.get("finished")?.jsonPrimitive?.booleanOrNull == true,
             interimInputTranscription = server?.get("interimInputTranscription")?.textValue(),
             outputTranscription = server?.get("outputTranscription")?.textValue(),
             interrupted = server?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true,
