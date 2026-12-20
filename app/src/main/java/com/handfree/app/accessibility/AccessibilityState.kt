@@ -54,7 +54,10 @@ object AccessibilityState {
      */
     fun settingsIntent(context: Context): Intent {
         val component = service(context)
-        val details = Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS)
+        // The details page accepts this action, but the constant is not part of
+        // the public SDK (it failed to compile against SDK 35), so use its
+        // documented value directly.
+        val details = Intent(ACTION_ACCESSIBILITY_DETAILS)
             .putExtra(Intent.EXTRA_COMPONENT_NAME, component.flattenToString())
         val general = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         return if (details.resolveActivity(context.packageManager) != null) details
@@ -62,6 +65,8 @@ object AccessibilityState {
         // least always lands on the right screen.
         else general.putExtra(Intent.EXTRA_COMPONENT_NAME, component.flattenToString())
     }
+
+    private const val ACTION_ACCESSIBILITY_DETAILS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
 
     fun isEnabledInSettings(context: Context): Boolean {
         val enabled = Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1

@@ -30,13 +30,14 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.selects.select
 
 class VoiceSessionService : Service() {
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session: Job? = null
     private var stateWatcher: Job? = null
     private var input: VoiceInput? = null
     private var output: SpeechOutput? = null
     private var approvalVoice: SpeechOutput? = null
     private var speakReplies = false
+    private var language = "bn-BD"
     private var stopping = false
 
     /**
@@ -52,7 +53,7 @@ class VoiceSessionService : Service() {
         // A cloud voice may be configured while replies are quiet; approval
         // lines go through it only when it exists, otherwise the phone's TTS.
         if (shared != null) return block(shared)
-        val voice = approvalVoice ?: VoiceOutput(this, SettingsStore(this).load().language).also { approvalVoice = it }
+        val voice = approvalVoice ?: VoiceOutput(this, language).also { approvalVoice = it }
         return block(voice)
     }
 
@@ -129,6 +130,7 @@ class VoiceSessionService : Service() {
             return
         }
         speakReplies = settings.speakReplies
+        language = settings.language
         input = VoiceInput(this, settings.language, settings.preferOnDevice)
         output = if (configurationError == null && speakReplies && settings.speechMode == SpeechMode.Cloud) {
             CloudVoiceOutput(this, settings) { SessionStore.event("notice", it) }
