@@ -86,7 +86,7 @@ class ActionPolicyTest {
         assertEquals(false, VoiceCommands.approval("না, বাতিল করো"))
         assertEquals(false, VoiceCommands.approval("no thanks"))
         assertNull(VoiceCommands.approval("হ্যাঁ না"))
-        assertNull(VoiceCommands.approval("ঠিক নয়"))
+        assertEquals(false, VoiceCommands.approval("ঠিক নয়"))
         assertNull(VoiceCommands.approval("হয়তো এটা করা যেতে পারে চিন্তা করে দেখি"))
         assertNull(VoiceCommands.approval(""))
         assertEquals(false, VoiceCommands.approval("থামো"))
