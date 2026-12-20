@@ -145,16 +145,18 @@ class AccessibilitySmokeTest {
             HandFreeAccessibilityService.current!!.act(DeviceAction("type_text", "লিখছি", search.id, text = "hello"), fixture)
         }
         assertTrue(typed.message, typed.success)
+        val beforeEnter = capture()
         val entered = withContext(Dispatchers.Main) {
-            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", search.id), capture())
+            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", search.id), beforeEnter)
         }
         assertTrue(entered.message, entered.success)
         waitFor("Search editor action was not delivered") { ScreenFixtureActivity.lastEditorAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
 
         val password = capture().nodes.firstOrNull { it.password }
         if (password != null) {
+            val beforePassword = capture()
             val blocked = withContext(Dispatchers.Main) {
-                HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), capture())
+                HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), beforePassword)
             }
             assertFalse(blocked.success)
         }
