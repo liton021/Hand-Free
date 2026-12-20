@@ -34,6 +34,7 @@ data class LiveServerMessage(
     val setupComplete: Boolean = false,
     val audio: List<LiveAudioChunk> = emptyList(),
     val inputTranscription: String? = null,
+    val inputTranscriptionFinished: Boolean = false,
     val interimInputTranscription: String? = null,
     val outputTranscription: String? = null,
     val interrupted: Boolean = false,
@@ -63,7 +64,7 @@ object LiveProtocol {
 
     private val getScreen = buildJsonObject {
         put("name", "get_screen")
-        put("description", "Read the current Android Accessibility tree, including node IDs, app package and launchable apps. Call before tapping, typing or scrolling when node IDs are needed, or when the screen cannot be identified from the live frames.")
+        put("description", "Read the current Android Accessibility tree and its node IDs. Call this before each screen action in a browser, and before using node IDs when no recent tool observation is available.")
         put("behavior", "BLOCKING")
         putJsonObject("parametersJsonSchema") {
             put("type", "object")
@@ -99,7 +100,7 @@ object LiveProtocol {
         fun updated(name: String, description: String): JsonObject =
             JsonObject(properties.getValue(name).jsonObject + ("description" to JsonPrimitive(description)))
         val liveProperties = JsonObject(properties + mapOf<String, JsonElement>(
-            "x" to updated("x", "For tap_point only: normalized full-screen x; requires the current frame or a fresh get_screen result and user confirmation."),
+            "x" to updated("x", "For tap_point only: normalized full-screen x; requires a current visual frame and user confirmation."),
             "y" to updated("y", "For tap_point only: normalized full-screen y."),
         ))
         JsonObject(parameters + ("properties" to liveProperties))
@@ -251,6 +252,8 @@ object LiveProtocol {
             setupComplete = root["setupComplete"] != null,
             audio = audio,
             inputTranscription = server?.get("inputTranscription")?.textValue(),
+            inputTranscriptionFinished = (server?.get("inputTranscription") as? JsonObject)
+                ?.get("finished")?.jsonPrimitive?.booleanOrNull == true,
             interimInputTranscription = server?.get("interimInputTranscription")?.textValue(),
             outputTranscription = server?.get("outputTranscription")?.textValue(),
             interrupted = server?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true,

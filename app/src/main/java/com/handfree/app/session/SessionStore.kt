@@ -24,18 +24,23 @@ data class SessionState(
     val events: List<SessionEvent> = emptyList(),
     val utterance: String = "",
     val response: String = "",
+    val approvalId: Long? = null,
 )
 
 val SessionState.caption: String
     get() = confirmation ?: partial.ifBlank { response }.ifBlank { utterance }
 
 object SessionStore {
+    data class ApprovalPrompt(val id: Long, val response: CompletableDeferred<Boolean>)
+
     private val mutable = MutableStateFlow(SessionState())
     val state = mutable.asStateFlow()
-    private var pendingApproval: CompletableDeferred<Boolean>? = null
+    private var pendingApproval: ApprovalPrompt? = null
+    private var nextApprovalId = 0L
     val controls = Channel<SessionControl>(Channel.CONFLATED)
 
     fun begin() {
+        cancelApproval()
         while (controls.tryReceive().isSuccess) { /* Drop controls from an ended session. */ }
         mutable.value = SessionState(active = true, phase = SessionPhase.Listening)
     }
@@ -67,15 +72,27 @@ object SessionStore {
     }
     fun failure(message: String) { mutable.update { it.copy(phase = SessionPhase.Error, error = message) } }
     fun finish() {
-        pendingApproval?.complete(false)
-        pendingApproval = null
-        mutable.update { it.copy(active = false, confirmation = null, partial = "", utterance = "", response = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
+        cancelApproval()
+        mutable.update { it.copy(active = false, confirmation = null, approvalId = null, partial = "", utterance = "", response = "", phase = if (it.error == null) SessionPhase.Idle else SessionPhase.Error) }
     }
     fun clear() { if (!mutable.value.active) mutable.value = SessionState() }
-    fun requestApproval(message: String): CompletableDeferred<Boolean> {
-        pendingApproval?.complete(false)
-        return CompletableDeferred<Boolean>().also { pendingApproval = it; mutable.update { state -> state.copy(phase = SessionPhase.Confirming, confirmation = message) } }
+    fun requestApproval(message: String): ApprovalPrompt {
+        cancelApproval()
+        val prompt = ApprovalPrompt(++nextApprovalId, CompletableDeferred())
+        if (mutable.value.active) {
+            pendingApproval = prompt
+            mutable.update { it.copy(phase = SessionPhase.Confirming, confirmation = message, approvalId = prompt.id) }
+        } else prompt.response.complete(false)
+        return prompt
     }
-    fun resolveApproval(approved: Boolean) { pendingApproval?.complete(approved) }
-    fun clearApproval() { pendingApproval = null; mutable.update { it.copy(confirmation = null) } }
+    fun resolveApproval(id: Long, approved: Boolean) {
+        pendingApproval?.takeIf { it.id == id }?.response?.complete(approved)
+    }
+    fun clearApproval(prompt: ApprovalPrompt) {
+        if (pendingApproval !== prompt) return
+        pendingApproval = null
+        prompt.response.complete(false)
+        mutable.update { it.copy(confirmation = null, approvalId = null) }
+    }
+    fun cancelApproval() { pendingApproval?.let(::clearApproval) }
 }

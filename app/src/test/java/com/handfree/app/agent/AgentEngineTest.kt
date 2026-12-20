@@ -18,7 +18,11 @@ class AgentEngineTest {
         var observations = 0
         val actions = mutableListOf<DeviceAction>()
         override suspend fun observe() = screens[(observations++).coerceAtMost(screens.lastIndex)]
-        override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot): ActionResult {
+        override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?): ActionResult {
+            if (ActionPolicy.assess(action, observed).risk == ActionRisk.Confirm) {
+                assertTrue("Confirmed actions must carry a usable approval", approval?.consume(action, observed) == true)
+                assertFalse("An approval cannot be consumed twice", approval?.consume(action, observed) == true)
+            }
             actions += action
             return ActionResult(true, "accepted")
         }
@@ -82,7 +86,7 @@ class AgentEngineTest {
                 observations++
                 return screen
             }
-            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = ActionResult(true, "accepted")
+            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = ActionResult(true, "accepted")
             override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long): ScreenSnapshot {
                 settled++
                 assertEquals(screen, previous)
@@ -121,7 +125,7 @@ class AgentEngineTest {
         var approvals = 0
         val engine = AgentEngine(AgentModel { reply(DeviceAction("tap", "মেসেজ পাঠাব", nodeId = 1)) }, device,
             { approvals++; false }, {}, settleMillis = 0)
-        assertEquals("কাজটি বাতিল করেছি।", engine.run("মেসেজ পাঠাও"))
+        assertEquals("অনুমতি পাওয়া যায়নি। কাজটি বাতিল হয়েছে।", engine.run("মেসেজ পাঠাও"))
         assertEquals(1, approvals)
         assertTrue(device.actions.isEmpty())
     }
@@ -195,9 +199,9 @@ class AgentEngineTest {
             }
         }
         AgentEngine(model, device, { summaries += it; true }, {}, settleMillis = 0, onNotify = { notices += it }).run("পাঠাও")
-        assertEquals(listOf("Chat: পাঠাব · Send"), summaries)
+        assertEquals(listOf("অ্যাপ: Chat\nস্ক্রিনে: Send\nপাঠাব"), summaries)
         assertEquals(1, notices.size)
-        assertTrue(notices.single().startsWith("Chat: "))
+        assertTrue(notices.single().startsWith("অ্যাপ: Chat\n"))
         assertEquals(listOf("open_url", "tap"), device.actions.map { it.kind })
     }
 
@@ -205,7 +209,7 @@ class AgentEngineTest {
         val waits = mutableListOf<Long>()
         val device = object : DeviceController {
             override suspend fun observe() = screen
-            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = ActionResult(true, "ok")
+            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = ActionResult(true, "ok")
             override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long): ScreenSnapshot {
                 waits += millis
                 return screen.copy(nodes = listOf(ScreenNode(1, "next $millis")))
@@ -219,7 +223,7 @@ class AgentEngineTest {
                 else -> ChatMessage("assistant", "শেষ")
             }
         }
-        AgentEngine(model, device, { true }, {}, settleMillis = 999).run("কাজ")
+        AgentEngine(model, device, { true }, {}).run("কাজ")
         assertEquals(listOf(320L, 800L), waits)
     }
 }

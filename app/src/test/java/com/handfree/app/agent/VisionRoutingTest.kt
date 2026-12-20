@@ -12,7 +12,7 @@ class VisionRoutingTest {
     private val image = ScreenImage("ZmFrZQ==", width = 100, height = 200)
     private fun device() = object : DeviceController {
         override suspend fun observe() = screen
-        override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = ActionResult(true, "ok")
+        override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = ActionResult(true, "ok")
         override suspend fun screenshot(observed: ScreenSnapshot) = image
     }
 
@@ -59,7 +59,11 @@ class VisionRoutingTest {
         var approvals = 0
         val deviceActions = mutableListOf<DeviceAction>()
         val controlled = object : DeviceController by device() {
-            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot): ActionResult { deviceActions += action; return ActionResult(true, "ok") }
+            override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?): ActionResult {
+                assertTrue(approval?.consume(action, observed) == true)
+                deviceActions += action
+                return ActionResult(true, "ok")
+            }
         }
         val model = AgentModel { messages ->
             when (requests++) {

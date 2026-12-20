@@ -110,7 +110,10 @@ class VoiceSessionService : Service() {
                 SessionStore.event("action", "স্ক্রিন দেখছি: $question")
                 inspector.inspect(question, screen)
             }, onAssistantDelta = SessionStore::responseDelta, onModelRequest = { SessionStore.phase(SessionPhase.Thinking) },
-                onNotify = { SessionStore.event("action", it) })
+                onNotify = { summary ->
+                    SessionStore.phase(SessionPhase.Acting)
+                    SessionStore.event("notice", summary)
+                })
         } else {
             SessionStore.event("notice", "হোম, স্ক্রল ও অ্যাপ খোলা যাবে। অন্য কাজের জন্য মডেল সেটিংস দেখুন।")
             null
@@ -184,7 +187,7 @@ class VoiceSessionService : Service() {
         val action = command.action
         when (action.kind) {
             "home", "back", "recents", "notifications" -> {
-                val result = device.performGlobal(action)
+                val result = device.navigate(action)
                 if (!result.success) return "এই দ্রুত কাজটি এখন চালানো যায়নি।"
                 return when (action.kind) {
                     "home" -> "হোম স্ক্রিনে গিয়েছি।"
@@ -194,9 +197,10 @@ class VoiceSessionService : Service() {
                 }
             }
             "launch_app" -> {
-                val result = device.performLaunch(action)
+                SessionStore.event("notice", action.description)
+                val result = device.navigate(action)
                 if (!result.success) return "অ্যাপটি এখন খোলা যায়নি।"
-                val screen = device.observeAfterAction(ScreenSnapshot("launching", emptyList()), 650)
+                val screen = device.observeAfterAction(ScreenSnapshot("launching", emptyList()), action.settleMillis())
                 return if (screen.packageName == action.packageName) "অ্যাপ খুলেছে।" else "অ্যাপ খোলার নির্দেশ পাঠিয়েছি।"
             }
         }
@@ -206,15 +210,15 @@ class VoiceSessionService : Service() {
             currentCoroutineContext().ensureActive()
             if (screen.packageName != original.packageName) return "স্ক্রল করার সময় অ্যাপ বদলে গেছে।"
             val policy = ActionPolicy.assess(action, screen)
-            when (policy.decision) {
-                ActionDecision.Block -> return "এই দ্রুত কাজটি নিরাপত্তার কারণে চালানো যায়নি।"
-                ActionDecision.Confirm -> if (!confirm(ActionPolicy.summarize(action, screen, includeText = true))) return "কাজটি বাতিল করেছি।"
-                ActionDecision.Allow -> if (policy.risk == ActionRisk.Notify) SessionStore.event("action", policy.summary)
-            }
+            if (policy.risk == ActionRisk.UserOnly) return "এই দ্রুত কাজটি নিরাপত্তার কারণে চালানো যায়নি।"
+            val approval = if (policy.risk == ActionRisk.Confirm) {
+                ActionApproval.request(action, screen, device::elapsedRealtime) { confirm(policy.summary) }
+                    ?: return "অনুমতি পাওয়া যায়নি। কাজটি বাতিল হয়েছে।"
+            } else null
             currentCoroutineContext().ensureActive()
-            val result = device.execute(action, screen)
+            val result = device.execute(action, screen, approval)
             if (!result.success) return "এই স্ক্রিনে নির্দেশটি চালানো যায়নি। আবার চেষ্টা করুন।"
-            screen = device.observeAfterAction(screen, 300)
+            screen = device.observeAfterAction(screen, action.settleMillis())
         }
         return if (action.kind == "scroll") {
             if (screen.packageName == original.packageName && screen.token != original.token) "স্ক্রল করেছি।"
@@ -246,9 +250,9 @@ class VoiceSessionService : Service() {
     private suspend fun confirm(description: String): Boolean = coroutineScope {
         val approval = SessionStore.requestApproval(description)
         try {
-            output?.speak("এই কাজটি করব: $description। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।")
-            delay(450)
             val spoken = async {
+                output?.speak("এই কাজটি করব: $description। নিশ্চিত করতে হ্যাঁ, বাতিল করতে না বলুন।")
+                delay(450)
                 repeat(3) {
                     val text = listen(2) ?: return@async false
                     if (VoiceCommands.isStop(text)) {
@@ -261,9 +265,9 @@ class VoiceSessionService : Service() {
                 }
                 false
             }
-            try { withTimeoutOrNull(60_000) { select { approval.onAwait { it }; spoken.onAwait { it } } } ?: false }
+            try { select { approval.response.onAwait { it }; spoken.onAwait { it } } }
             finally { withContext(NonCancellable) { spoken.cancelAndJoin() } }
-        } finally { SessionStore.clearApproval() }
+        } finally { SessionStore.clearApproval(approval) }
     }
 
     private fun stopSession() {

@@ -81,7 +81,7 @@ fun HomeScreen(
     onMicrophone: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onApprove: (Boolean) -> Unit,
+    onApprove: (Long, Boolean) -> Unit,
     onClear: () -> Unit,
     onListen: () -> Unit,
     onPause: () -> Unit,
@@ -153,14 +153,14 @@ fun HomeScreen(
                 }
             }
 
-            if (session.confirmation != null) item {
+            if (session.confirmation != null && session.approvalId != null) item {
                 Surface(color = Color.White, shape = RoundedCornerShape(20.dp), modifier = Modifier.padding(bottom = 20.dp)) {
                     Column(Modifier.padding(18.dp)) {
                         Text("এই কাজটি করব?", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                         Text(session.confirmation, modifier = Modifier.padding(vertical = 12.dp), lineHeight = 24.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { onApprove(true) }, modifier = Modifier.weight(1f)) { Text("হ্যাঁ, করো") }
-                            OutlinedButton(onClick = { onApprove(false) }, modifier = Modifier.weight(1f)) { Text("বাতিল") }
+                            Button(onClick = { onApprove(session.approvalId, true) }, modifier = Modifier.weight(1f)) { Text("হ্যাঁ, করো") }
+                            OutlinedButton(onClick = { onApprove(session.approvalId, false) }, modifier = Modifier.weight(1f)) { Text("বাতিল") }
                         }
                     }
                 }

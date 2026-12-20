@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -34,6 +35,8 @@ class FloatingAssistant(private val service: AccessibilityService) {
     private var status: TextView? = null
     private var caption: TextView? = null
     private var approvalRow: LinearLayout? = null
+    private var approveButton: Button? = null
+    private var declineButton: Button? = null
     private var expanded = false
     private var confirming = false
     private val params = WindowManager.LayoutParams(
@@ -52,8 +55,14 @@ class FloatingAssistant(private val service: AccessibilityService) {
         }
         val needsApproval = state.confirmation != null
         if (needsApproval && !confirming) setExpanded(true)
+        if (!needsApproval || !confirming) caption?.scrollTo(0, 0)
         confirming = needsApproval
         approvalRow?.visibility = if (needsApproval) View.VISIBLE else View.GONE
+        caption?.maxLines = if (needsApproval) 9 else 5
+        caption?.movementMethod = if (needsApproval) ScrollingMovementMethod.getInstance() else null
+        val approvalId = state.approvalId
+        approveButton?.setOnClickListener { approvalId?.let { SessionStore.resolveApproval(it, true) } }
+        declineButton?.setOnClickListener { approvalId?.let { SessionStore.resolveApproval(it, false) } }
         val color = when (state.phase) {
             SessionPhase.Speaking -> Color.rgb(115, 96, 200)
             SessionPhase.Paused -> Color.rgb(84, 100, 125)
@@ -90,8 +99,8 @@ class FloatingAssistant(private val service: AccessibilityService) {
             approvalRow = LinearLayout(service).apply {
                 orientation = LinearLayout.HORIZONTAL
                 visibility = View.GONE
-                addView(controlButton("হ্যাঁ, করো") { SessionStore.resolveApproval(true) }, LinearLayout.LayoutParams(0, dp(48), 1f))
-                addView(controlButton("বাতিল") { SessionStore.resolveApproval(false) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                approveButton = controlButton("হ্যাঁ, করো") {}.also { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+                declineButton = controlButton("বাতিল") {}.also { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f)) }
             }.also(controls::addView)
             controls.addView(controlButton("সেশন থামান") {
                 SessionStore.finish()
@@ -164,6 +173,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
     fun close() {
         root?.let { runCatching { manager.removeView(it) } }
         root = null; panel = null; bubble = null; caption = null; status = null; approvalRow = null
+        approveButton = null; declineButton = null
         expanded = false; confirming = false
     }
 }

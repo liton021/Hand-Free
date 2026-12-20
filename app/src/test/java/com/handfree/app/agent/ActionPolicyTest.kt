@@ -9,13 +9,13 @@ class ActionPolicyTest {
             ScreenNode(1, "", clickable = true, path = listOf(0)),
             ScreenNode(2, "Send", path = listOf(0, 0)),
         ))
-        assertEquals(ActionDecision.Confirm, ActionPolicy.decide(DeviceAction("tap", "পাঠাব", 1), screen))
+        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("tap", "পাঠাব", 1), screen).risk)
     }
 
     @Test fun `recognizes Bengali sensitive labels`() {
-        listOf("পাঠান", "মুছে ফেলুন", "কল করুন", "পেমেন্ট করুন").forEach { label ->
+        listOf("পাঠান", "মুছে ফেলুন", "কল করুন").forEach { label ->
             val screen = ScreenSnapshot("example.app", listOf(ScreenNode(1, label)))
-            assertEquals(label, ActionDecision.Confirm, ActionPolicy.decide(DeviceAction("tap", "কাজ", 1), screen))
+            assertEquals(label, ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("tap", "কাজ", 1), screen).risk)
         }
     }
 
@@ -24,20 +24,31 @@ class ActionPolicyTest {
             ScreenNode(1, "Buy", clickable = true, path = listOf(0)),
             ScreenNode(2, "Continue", path = listOf(0, 0)),
         ))
-        assertEquals(ActionDecision.Confirm, ActionPolicy.decide(DeviceAction("tap", "এগোব", 2), screen))
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(DeviceAction("tap", "এগোব", 2), screen).risk)
     }
 
     @Test fun `unrelated sensitive text does not block navigation`() {
         val screen = ScreenSnapshot("chat.app", listOf(
             ScreenNode(1, "Search", path = listOf(0)), ScreenNode(2, "Send", path = listOf(1)),
         ))
-        assertEquals(ActionDecision.Allow, ActionPolicy.decide(DeviceAction("tap", "খুঁজছি", 1), screen))
+        assertEquals(ActionRisk.Auto, ActionPolicy.assess(DeviceAction("tap", "খুঁজছি", 1), screen).risk)
     }
 
     @Test fun `system consent cannot be automated`() {
         val screen = ScreenSnapshot("com.google.android.permissioncontroller", listOf(ScreenNode(1, "Allow")))
-        assertEquals(ActionDecision.Block, ActionPolicy.decide(DeviceAction("tap", "অনুমতি", 1), screen))
-        assertEquals(ActionDecision.Allow, ActionPolicy.decide(DeviceAction("back", "ফিরছি"), screen))
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(DeviceAction("tap", "অনুমতি", 1), screen).risk)
+        assertEquals(ActionRisk.Auto, ActionPolicy.assess(DeviceAction("back", "ফিরছি"), screen).risk)
+    }
+
+    @Test fun `protected Android settings and icons in messaging apps do not depend on the model flag`() {
+        val chat = ScreenSnapshot("com.whatsapp", listOf(ScreenNode(1, "»,", clickable = true)))
+        val tap = DeviceAction("tap", "Click", 1)
+        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(tap, chat).risk)
+        val settings = ScreenSnapshot("com.android.settings", listOf(
+            ScreenNode(1, "Use service", clickable = true),
+            ScreenNode(2, "Hand Free", path = listOf(1)),
+        ))
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(tap, settings).risk)
     }
 
     @Test fun `password contents are absent from the model observation`() {
@@ -76,29 +87,41 @@ class ActionPolicyTest {
         assertEquals(ActionRisk.Auto, ActionPolicy.assess(DeviceAction("scroll", "স্ক্রল", direction = "down"), screen).risk)
         val url = ActionPolicy.assess(DeviceAction("open_url", "পেজ খুলি", url = "https://example.com/a"), screen)
         assertEquals(ActionRisk.Notify, url.risk)
-        assertEquals(ActionDecision.Allow, url.decision)
         assertTrue(url.summary.contains("Example"))
         val send = ActionPolicy.assess(DeviceAction("tap", "পাঠাব", 2), screen)
         assertEquals(ActionRisk.Confirm, send.risk)
         assertTrue(send.summary.contains("Send"))
         val password = ActionPolicy.assess(DeviceAction("type_text", "লিখব", 1, text = "1234"), screen.copy(nodes = listOf(ScreenNode(1, "field", editable = true, password = true))))
         assertEquals(ActionRisk.UserOnly, password.risk)
-        assertEquals(ActionDecision.Block, password.decision)
     }
 
-    @Test fun `banking apps confirm taps and enter but still allow scrolling`() {
-        val bank = ScreenSnapshot("com.example.bank", listOf(ScreenNode(1, "Continue", clickable = true)))
-        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("tap", "এগোব", 1), bank).risk)
-        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("press_enter", "জমা দিচ্ছি", 1), bank).risk)
+    @Test fun `payment submission is user-only but the agent can fill details`() {
+        val bank = ScreenSnapshot("com.example.bank", listOf(
+            ScreenNode(1, "Continue", clickable = true, path = listOf(0)),
+            ScreenNode(2, "Amount", editable = true, path = listOf(1)),
+        ))
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(DeviceAction("tap", "এগোব", 1), bank).risk)
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(DeviceAction("press_enter", "জমা দিচ্ছি", 2), bank).risk)
+        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("type_text", "লিখছি", 2, text = "10"), bank).risk)
         assertEquals(ActionRisk.Auto, ActionPolicy.assess(DeviceAction("scroll", "স্ক্রল", direction = "down"), bank).risk)
-        assertEquals(ActionRisk.Notify, ActionPolicy.assess(DeviceAction("press_enter", "খুঁজছি", 1), ScreenSnapshot("com.android.chrome", listOf(ScreenNode(1, "query", editable = true)))).risk)
+        val checkout = ScreenSnapshot("com.android.chrome", listOf(ScreenNode(1, "পেমেন্ট করুন", clickable = true)))
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(DeviceAction("tap", "এগোব", 1, sensitive = true), checkout).risk)
+    }
+
+    @Test fun `enter in the browser address bar notifies but form submissions ask`() {
+        val chrome = ScreenSnapshot("com.android.chrome", listOf(
+            ScreenNode(1, "Query", viewId = "com.android.chrome:id/url_bar", editable = true),
+            ScreenNode(2, "Query", viewId = "form_input", editable = true),
+        ))
+        assertEquals(ActionRisk.Notify, ActionPolicy.assess(DeviceAction("press_enter", "খুঁজছি", 1), chrome).risk)
+        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(DeviceAction("press_enter", "জমা", 2), chrome).risk)
     }
 
     @Test fun `confirmation summary includes typed text only when asked`() {
         val screen = ScreenSnapshot("com.example.chat", listOf(ScreenNode(1, "Message", editable = true)), availableApps = "Chat=com.example.chat")
         val action = DeviceAction("type_text", "উত্তর লিখছি", 1, text = "আমি আসছি")
         val brief = ActionPolicy.summarize(action, screen)
-        assertTrue(brief.startsWith("Chat: "))
+        assertTrue(brief.startsWith("অ্যাপ: Chat\n"))
         assertFalse(brief.contains("আমি আসছি"))
         assertTrue(ActionPolicy.summarize(action, screen, includeText = true).contains("আমি আসছি"))
     }
@@ -109,6 +132,7 @@ class ActionPolicyTest {
         assertNotNull(DeviceAction("open_url", "খুলি", url = "javascript:alert(1)").validationError())
         assertNotNull(DeviceAction("open_url", "খুলি", url = "file:///data/local/tmp/x").validationError())
         assertNotNull(DeviceAction("open_url", "খুলি", url = "https://exa mple.com").validationError())
+        assertNotNull(DeviceAction("open_url", "খুলি", url = "https://account@example.com").validationError())
         assertNotNull(DeviceAction("open_url", "খুলি").validationError())
     }
 
@@ -124,7 +148,7 @@ class ActionPolicyTest {
 
     @Test fun `browser page text keeps the address bar and visible reading order`() {
         val page = ScreenSnapshot("com.android.chrome", listOf(
-            ScreenNode(1, "https://example.com/article", editable = true),
+            ScreenNode(1, "https://example.com/article", viewId = "com.android.chrome:id/url_bar", editable = true),
             ScreenNode(2, "Article title", viewId = "title"),
             ScreenNode(3, "First paragraph"),
             ScreenNode(4, "Read more", clickable = true),
@@ -138,28 +162,24 @@ class ActionPolicyTest {
         assertTrue(page.isBrowserScreen())
     }
 
-    @Test fun `dynamic page remaps an unchanged target and rejects ambiguous or changed ones`() {
+    @Test fun `dynamic page remaps only an unchanged target in the same window`() {
         val old = ScreenSnapshot("com.android.chrome", listOf(
             ScreenNode(1, "Ad banner"),
             ScreenNode(2, "Open article", viewId = "link", bounds = Bounds(0, 100, 300, 140), path = listOf(0, 1)),
         ))
         val target = old.nodes[1]
-        // An ad appeared above: the same link now has a new ID and path but the same identity.
+        // An unrelated node entered the observation and changed display IDs, not the tree path.
         val shifted = ScreenSnapshot("com.android.chrome", listOf(
             ScreenNode(1, "New ad"),
             ScreenNode(2, "Ad banner"),
-            ScreenNode(3, "Open article", viewId = "link", bounds = Bounds(0, 100, 300, 140), path = listOf(0, 2)),
+            target.copy(id = 3),
         ))
         assertEquals(3, shifted.remap(target)?.id)
-        // Two identical-looking entries: refuse to guess.
-        val duplicated = shifted.copy(nodes = shifted.nodes + ScreenNode(4, "Open article", viewId = "link", bounds = Bounds(0, 400, 300, 440)))
-        assertNull(duplicated.remap(target))
-        // Same ID but a different element: reject.
-        val changed = ScreenSnapshot("com.android.chrome", listOf(
-            ScreenNode(1, "Ad banner"),
-            ScreenNode(2, "Different target", viewId = "other", bounds = Bounds(0, 100, 300, 140)),
-        ))
-        assertNull(changed.remap(target))
+        assertFalse(old.sameScreenAs(shifted))
+        assertFalse(old.sameWindowAs(shifted.copy(windowId = 42)))
+        assertNull(shifted.copy(nodes = listOf(target.copy(path = listOf(0, 2)))).remap(target))
+        assertNull(shifted.copy(nodes = listOf(target.copy(bounds = Bounds(0, 400, 300, 440)))).remap(target))
+        assertNull(shifted.copy(nodes = listOf(target.copy(label = "Different target"))).remap(target))
     }
 
     @Test fun `settle time follows the action instead of one fixed delay`() {

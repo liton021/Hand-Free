@@ -6,31 +6,41 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
-import android.os.Bundle
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import com.handfree.app.agent.ActionResult
-import com.handfree.app.agent.ActionDecision
+import android.view.accessibility.AccessibilityWindowInfo
+import com.handfree.app.agent.ActionApproval
 import com.handfree.app.agent.ActionPolicy
+import com.handfree.app.agent.ActionResult
+import com.handfree.app.agent.ActionRisk
 import com.handfree.app.agent.Bounds
+import com.handfree.app.agent.BrowserProfile
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.DeviceController
-import com.handfree.app.agent.BrowserProfile
-import com.handfree.app.agent.remap
+import com.handfree.app.agent.ScreenImage
 import com.handfree.app.agent.ScreenNode
 import com.handfree.app.agent.ScreenSnapshot
-import com.handfree.app.agent.ScreenImage
+import com.handfree.app.agent.remap
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.session.SessionStore
+import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.VoiceSessionService
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +55,6 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private var apps: Map<String, String> = emptyMap()
     private var appList = ""
     private val screenChanges = Channel<Unit>(Channel.CONFLATED)
-    private val packagesByLabel = MutableStateFlow<Map<String, String>>(emptyMap())
 
     override fun onServiceConnected() {
         current = this
@@ -85,8 +94,6 @@ class HandFreeAccessibilityService : AccessibilityService() {
         apps = packageManager.queryIntentActivities(intent, 0)
             .distinctBy { it.activityInfo.packageName }
             .associate { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
-        packagesByLabel.value = apps.entries.groupBy { it.value.trim().lowercase() }
-            .mapNotNull { (label, entries) -> entries.singleOrNull()?.let { label to it.key } }.toMap()
         appList = apps.entries.sortedBy { it.value.lowercase() }.take(100)
             .joinToString("\n") { "${it.value.take(60)}=${it.key}" }
     }
@@ -101,14 +108,21 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun foregroundPackage(): String {
-        val root = rootInActiveWindow ?: return ""
-        return try { root.packageName?.toString().orEmpty() } finally { root.recycle() }
+    private fun foregroundScreen(): ScreenSnapshot {
+        val root = rootInActiveWindow ?: return ScreenSnapshot("unavailable", emptyList(), appList)
+        return try {
+            ScreenSnapshot(root.packageName?.toString().orEmpty(), emptyList(), appList, windowId = root.windowId)
+        } finally { root.recycle() }
     }
+
+    private fun displayUnavailable() = getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+        !getSystemService(PowerManager::class.java).isInteractive
+
+    private fun protectedPackage(name: String) = ActionPolicy.isSystemConsent(name) || ActionPolicy.isCredentialApp(name)
 
     fun capture(): ScreenSnapshot {
         check(SessionStore.state.value.active) { "কোনো সক্রিয় সেশন নেই।" }
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+        if (displayUnavailable()) {
             return ScreenSnapshot("locked", emptyList(), note = "Device is locked. Ask the user to unlock it manually.")
         }
         val root = rootInActiveWindow
@@ -116,207 +130,332 @@ class HandFreeAccessibilityService : AccessibilityService() {
         try {
             val foreground = root.packageName?.toString().orEmpty()
             if (foreground == packageName) return ScreenSnapshot(foreground, emptyList(), appList,
-                "Hand Free is in the foreground. Its content is private. Use launch_app or home to begin.")
+                "Hand Free is in the foreground. Its content is private. Use launch_app or home to begin.", windowId = root.windowId)
+            if (protectedPackage(foreground)) return ScreenSnapshot(foreground, emptyList(), appList,
+                "Android consent, installation and credential screens are private. Ask the user to handle this screen.",
+                windowId = root.windowId, protectedWindow = true)
             val browser = BrowserProfile.find(foreground, apps[foreground].orEmpty())
-            val collected = mutableListOf<Pair<ScreenNode, Boolean>>()
+            val collected = mutableListOf<ScreenNode>()
             var visited = 0
+            var complete = true
             fun walk(node: AccessibilityNodeInfo, path: List<Int>) {
-                if (++visited > 1400 || path.size > 25 || !node.isVisibleToUser) return
-                val bounds = Rect().also(node::getBoundsInScreen)
-                val label = if (node.isPassword) "[password hidden]" else listOfNotNull(
-                    node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString(),
-                ).distinct().joinToString(" / ").take(180)
-                val useful = label.isNotBlank() || node.isClickable || node.isEditable || node.isScrollable
-                val important = node.isClickable || node.isEditable || node.isScrollable ||
-                    node.className?.toString()?.contains("Link", ignoreCase = true) == true
-                if (useful) {
-                    collected += ScreenNode(
-                        id = 0,
-                        label = label,
-                        viewId = node.viewIdResourceName.orEmpty(),
-                        role = node.className?.toString().orEmpty(),
-                        bounds = Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
-                        clickable = node.isClickable,
-                        editable = node.isEditable,
-                        scrollable = node.isScrollable,
-                        enabled = node.isEnabled,
-                        password = node.isPassword,
-                        checked = node.isChecked,
-                        path = path,
-                    ) to important
+                if (!node.isVisibleToUser || node.packageName?.toString() != foreground) return
+                if (path.size > 40) {
+                    complete = false
+                    return
                 }
-                if (node.isPassword) return
+                val entry = node.snapshot(path)
+                if (entry.label.isNotBlank() || entry.clickable || entry.longClickable || entry.editable || entry.scrollable ||
+                    entry.role.endsWith("WebView")) collected += entry
+                if (entry.password) return
                 for (index in 0 until node.childCount) {
-                    if (visited > 1400) break
+                    if (++visited > MAX_TREE_VISITS) {
+                        complete = false
+                        break
+                    }
                     val child = node.getChild(index) ?: continue
                     try { walk(child, path + index) } finally { child.recycle() }
                 }
             }
             walk(root, emptyList())
-            // Browsers flatten huge pages into thousands of nodes; keep interactive ones first.
-            val kept = if (browser.interactiveFirst) {
-                val important = collected.filter { it.second }
-                val rest = collected.filter { !it.second }
-                (important + rest).take(browser.maxNodes)
-            } else collected.take(browser.maxNodes)
-            val nodes = kept.mapIndexed { index, (node, _) -> node.copy(id = index + 1) }
+            // Prioritize across the scanned tree, including controls after long web text sections.
+            val kept = if (browser.interactiveFirst) collected.sortedBy { node ->
+                when {
+                    BrowserProfile.isAddressBar(foreground, node) || node.focused -> 0
+                    node.editable || node.scrollable || node.role.endsWith("WebView") -> 1
+                    node.clickable || node.longClickable || node.role.contains("Link", ignoreCase = true) -> 2
+                    else -> 3
+                }
+            } else collected
+            val ordered = kept.mapIndexed { index, node -> node.copy(id = index + 1) }
+            val nodes = ordered.take(browser.maxNodes)
             val (width, height) = displaySize()
-            val note = when {
-                collected.size >= browser.maxNodes && browser.isBrowser ->
-                    "Browser content truncated to ${browser.maxNodes} nodes; interactive elements are kept first. Scroll or use get_screen again for other content."
-                collected.size >= browser.maxNodes -> "Screen truncated to ${browser.maxNodes} nodes. Scroll to reveal other content."
-                browser.isBrowser -> "Browser: web content can be virtualized and change without a page navigation. Prefer press_enter after typing in the address bar, scroll the content area, and re-read before tapping web text."
-                else -> ""
-            }
-            return ScreenSnapshot(foreground, nodes, appList, note, width, height)
+            val note = buildString {
+                if (browser.isBrowser) appendLine("Browser: interactive elements are listed first. Enter submits a focused address bar. Web targets can change while the page loads.")
+                if (collected.size > browser.maxNodes || !complete) append("Screen truncated. Scroll to reveal other content.")
+            }.trim()
+            return ScreenSnapshot(foreground, nodes, appList, note, width, height, windowId = root.windowId,
+                localNodes = ordered, treeComplete = complete)
         } finally { root.recycle() }
     }
 
-    suspend fun act(action: DeviceAction, observed: ScreenSnapshot): ActionResult {
+    private fun AccessibilityNodeInfo.snapshot(path: List<Int>, id: Int = 0): ScreenNode {
+        val hidden = isCredentialField()
+        val label = if (hidden) "[password hidden]" else listOfNotNull(
+            text?.toString(), contentDescription?.toString(), hintText?.toString(),
+        ).distinct().joinToString(" / ")
+        val rect = Rect().also(::getBoundsInScreen)
+        val actions = actionList
+        return ScreenNode(
+            id, label, if (hidden) "" else viewIdResourceName.orEmpty(), className?.toString().orEmpty(),
+            Bounds(rect.left, rect.top, rect.right, rect.bottom),
+            clickable = isClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
+            editable = isEditable, scrollable = isScrollable, enabled = isEnabled,
+            password = hidden, checked = isChecked, path = path, focused = isFocused,
+            longClickable = isLongClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK },
+            actionLabel = if (hidden) "" else actions.filter {
+                it.id == AccessibilityNodeInfo.ACTION_CLICK || it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK
+            }.mapNotNull { it.label?.toString() }.joinToString(" / ").take(180),
+        )
+    }
+
+    suspend fun act(action: DeviceAction, observed: ScreenSnapshot? = null, approval: ActionApproval? = null): ActionResult {
+        currentCoroutineContext().ensureActive()
         if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
+        if (SessionStore.state.value.phase == SessionPhase.Paused) return ActionResult(false, "Session paused.")
         action.validationError()?.let { return ActionResult(false, it) }
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return ActionResult(false, "Device is locked.")
-        if (action.kind == "wait") {
-            delay(1200)
-            return ActionResult(true, "Waited for the screen to settle.")
+        if (displayUnavailable()) return ActionResult(false, "Device is locked or the display is off.")
+        if (!action.usesScreen) {
+            // Preserve the local navigation fast path; only an approval needs a full screen comparison.
+            val fresh = if (approval != null || action.sensitive) capture() else foregroundScreen()
+            authorizationFailure(action, action, fresh, approval)?.let { return it }
+            return when {
+                action.isNavigation -> performGlobal(action)
+                action.kind == "launch_app" -> performLaunch(action)
+                action.kind == "open_url" -> performOpenUrl(action)
+                else -> {
+                    delay(1200)
+                    ActionResult(true, "Waited for the screen to settle.")
+                }
+            }
         }
-        if (action.kind in GLOBAL_KINDS) return performGlobal(action)
-        if (action.kind == "launch_app") return performLaunch(action)
-        if (action.kind == "open_url") return performOpenUrl(action)
+        if (observed == null) return ActionResult(false, "Observe the screen before acting.")
         val fresh = capture()
-        if (fresh.packageName != observed.packageName) {
-            return ActionResult(false, "The foreground app changed. Re-observe and choose a new action; no action was performed.")
+        if (!fresh.sameWindowAs(observed)) {
+            return ActionResult(false, "The foreground window changed. Re-observe and choose a new action; no action was performed.")
         }
-        val policy = ActionPolicy.assess(action, fresh)
-        if (policy.decision == ActionDecision.Block) return ActionResult(false, "Screen or target is protected: ${policy.reason}")
-        if (fresh.packageName == packageName || fresh.packageName == "unavailable" || fresh.packageName.isBlank()) {
+        if (fresh.protectedWindow || fresh.packageName in setOf(packageName, "unavailable", "locked", "")) {
             return ActionResult(false, "No readable app is available for this action.")
         }
-        // The target must still be the same element: a dynamic page may repaint around it.
-        val target = when {
-            action.kind in setOf("swipe", "tap_point") -> null
-            action.kind == "scroll" && action.nodeId == null -> fresh.nodes.firstOrNull { it.scrollable }
-            else -> {
-                val old = observed.nodes.firstOrNull { it.id == action.nodeId }
-                    ?: return ActionResult(false, "Target is absent. Use an ID from the new observation.")
-                fresh.remap(old)
-                    ?: return ActionResult(false, "Target changed or disappeared. Re-observe and choose a new action; no action was performed.")
-            }
+        val old = action.nodeId?.let { id ->
+            observed.nodes.firstOrNull { it.id == id } ?: return ActionResult(false, "Use a node ID from the latest observation.")
         }
+        val target = old?.let { fresh.remap(it) ?: return ActionResult(false, "The target changed. Re-observe and choose a new action.") }
+        val remappedAction = action.copy(nodeId = target?.id)
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
-        clearPendingScreenEvents()
-        overlay.setVisible(false)
-        try {
-            if (action.kind == "swipe" || action.kind == "tap_point") {
-                val (width, height) = displaySize()
-                if (action.kind == "tap_point") {
-                    val x = action.x!! * width
-                    val y = action.y!! * height
-                    if (fresh.nodes.any { it.password && x >= it.bounds.left && x <= it.bounds.right && y >= it.bounds.top && y <= it.bounds.bottom }) {
-                        return ActionResult(false, "Password fields cannot be tapped by coordinates.")
-                    }
-                    return result(gesture(x, y, x, y, 70))
-                }
-                return result(gesture(action.startX!! * width, action.startY!! * height,
-                    action.endX!! * width, action.endY!! * height, 400))
+        val point = action.kind == "tap_point"
+        if ((point || action.kind == "swipe") && !observed.sameCompleteScreenAs(fresh)) {
+            return ActionResult(false, "The screen changed or could not be fully verified for coordinates. Re-observe or use a node action.")
+        }
+
+        if (point || action.kind == "swipe") {
+            val area = contentArea(fresh)
+            val x1 = (if (point) action.x!! else action.startX!!) * fresh.width
+            val y1 = (if (point) action.y!! else action.startY!!) * fresh.height
+            val x2 = if (point) x1 else action.endX!! * fresh.width
+            val y2 = if (point) y1 else action.endY!! * fresh.height
+            if (!area.contains(x1.toInt(), y1.toInt()) || !area.contains(x2.toInt(), y2.toInt())) {
+                return ActionResult(false, "Keep gestures inside the app content, clear of the keyboard and system bars.")
             }
-            if (action.kind == "scroll") return scrollWithFallback(target, action.direction!!)
-            val node = resolve(target!!.path) ?: return ActionResult(false, "Target disappeared. Re-observe.")
-            try {
-                return when (action.kind) {
-                    "tap", "long_press" -> {
-                        val semantic = if (action.kind == "tap") AccessibilityNodeInfo.ACTION_CLICK else AccessibilityNodeInfo.ACTION_LONG_CLICK
-                        if (clickWithParents(node, semantic)) result(true) else {
-                            val rect = Rect().also(node::getBoundsInScreen)
-                            if (rect.isEmpty) ActionResult(false, "Target has no tappable bounds.") else result(gesture(
-                                rect.exactCenterX(), rect.exactCenterY(), rect.exactCenterX(), rect.exactCenterY(),
-                                if (action.kind == "tap") 70 else 650,
-                            ))
-                        }
-                    }
-                    "type_text" -> {
-                        if (!node.isEditable || node.isPassword) ActionResult(false, "Target is not an editable, unprotected field.")
-                        else if (action.text.orEmpty().any { it == '\n' || it == '\r' }) ActionResult(false, "Newline submission is unsupported. Use the visible submit button separately.")
-                        else if (node.text?.toString() == action.text) ActionResult(true, "The field already contains this text.")
-                        else result(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.text)
-                        }))
-                    }
-                    "press_enter" -> {
-                        if (node.isPassword) ActionResult(false, "Password fields cannot be submitted by the agent.")
-                        else if (Build.VERSION.SDK_INT >= 30 && node.isEditable &&
-                            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) result(true)
-                        else ActionResult(false, "This field has no Enter action. Tap the visible Go/Search/Send button instead.")
-                    }
-                    else -> ActionResult(false, "Unsupported action.")
+            if (point && !isSafeTapPoint(fresh, x1, y1)) return ActionResult(false, "That point could not be verified as safe.")
+            authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
+            clearPendingScreenEvents()
+            return result(gesture(x1, y1, x2, y2, if (point) 70 else 400))
+        }
+        if (action.kind == "scroll") {
+            authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
+            clearPendingScreenEvents()
+            return scrollWithFallback(fresh, target, action.direction!!)
+        }
+        val selected = checkNotNull(target)
+        val effective = if (action.kind in setOf("tap", "long_press")) {
+            val before = ActionPolicy.clickTarget(action, observed, checkNotNull(old))
+            val after = ActionPolicy.clickTarget(remappedAction, fresh, selected)
+            if (!before.sameTargetAs(after)) return ActionResult(false, "The clickable target changed. Re-observe before acting.")
+            after
+        } else selected
+        val node = resolve(fresh, effective.path) ?: return ActionResult(false, "Target disappeared. Re-observe.")
+        try {
+            if (!node.isVisibleToUser || !node.isEnabled || node.isCredentialField() ||
+                !node.snapshot(effective.path, effective.id).sameTargetAs(effective)) {
+                return ActionResult(false, "The target changed or is protected. Re-observe.")
+            }
+            authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
+            clearPendingScreenEvents()
+            return when (action.kind) {
+                "tap", "long_press" -> {
+                    val semantic = if (action.kind == "tap") AccessibilityNodeInfo.ACTION_CLICK else AccessibilityNodeInfo.ACTION_LONG_CLICK
+                    if (node.performAction(semantic)) result(true)
+                    else ActionResult(false, "Android did not expose a working click for this element. Re-observe or use a confirmed visual tap.")
                 }
-            } finally { node.recycle() }
-        } finally { overlay.setVisible(true) }
+                "type_text" -> setText(node, action.text!!, fresh, selected)
+                "press_enter" -> pressEnter(node, fresh, selected)
+                else -> ActionResult(false, "Unsupported action.")
+            }
+        } finally { node.recycle() }
+    }
+
+    private fun authorizationFailure(
+        requested: DeviceAction,
+        remapped: DeviceAction,
+        fresh: ScreenSnapshot,
+        approval: ActionApproval?,
+    ): ActionResult? {
+        val policy = ActionPolicy.assess(remapped, fresh)
+        if (policy.risk == ActionRisk.UserOnly) return ActionResult(false, policy.reason)
+        if ((approval != null || policy.risk == ActionRisk.Confirm) && approval?.consume(requested, fresh) != true) {
+            return ActionResult(false, "The approval is missing, expired, or the screen changed. Ask for a new one after observing.")
+        }
+        return null
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, text: String, screen: ScreenSnapshot, target: ScreenNode): ActionResult {
+        if (!node.isEditable) return ActionResult(false, "Target is not an editable field.")
+        if (BrowserProfile.isAddressBar(screen.packageName, target) && unsafeBrowserAddress.containsMatchIn(text.trim())) {
+            return ActionResult(false, "Use only search text or a web URL in the browser address bar.")
+        }
+        if (node.text?.toString() == text) return ActionResult(true, "The field already contains this text.")
+        return result(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }))
+    }
+
+    private fun pressEnter(node: AccessibilityNodeInfo, screen: ScreenSnapshot, target: ScreenNode): ActionResult {
+        if (!node.isEditable || !node.isFocused) return ActionResult(false, "Tap the editable field to focus it before using Enter.")
+        if (BrowserProfile.isAddressBar(screen.packageName, target) && unsafeBrowserAddress.containsMatchIn(node.text.orEmpty().trim())) {
+            return ActionResult(false, "Use only search text or a web URL in the browser address bar.")
+        }
+        if (Build.VERSION.SDK_INT >= 30 && node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return result(true)
+        return ActionResult(false, "This field does not expose Enter. Use a visible Search or Go button, or ask the user.")
     }
 
     /**
      * Scroll chain: the target (or nearest scrollable ancestor) gets the semantic scroll action;
      * if the page exposes no scrollable node, a gesture swipe inside the content area still scrolls.
      */
-    private suspend fun scrollWithFallback(target: ScreenNode?, direction: String): ActionResult {
+    private suspend fun scrollWithFallback(screen: ScreenSnapshot, target: ScreenNode?, direction: String): ActionResult {
         val scrollAction = when (direction) {
             "up" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
             "down" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
             "left" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
             else -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
         }
-        val fallback = if (direction in setOf("down", "right")) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        var node: AccessibilityNodeInfo? = target?.let { resolve(it.path) }
-        try {
-            var depth = 0
-            while (node != null && depth < 4) {
-                val current = node
-                node = null
-                if (current.isScrollable && (current.performAction(scrollAction) || current.performAction(fallback))) {
-                    current.recycle()
-                    return result(true)
-                }
-                node = current.parent
-                current.recycle()
-                depth++
-            }
-        } finally { node?.recycle() }
-        return result(swipeForScroll(direction))
-    }
-
-    private suspend fun swipeForScroll(direction: String): Boolean {
-        val (width, height) = displaySize()
         val horizontal = direction in setOf("left", "right")
         val forward = direction in setOf("down", "right")
-        val from = if (forward) 0.68f else 0.32f
+        val fallback = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val webContent = screen.observedNodes.filter { it.role.endsWith("WebView") }.maxByOrNull { it.bounds.area }
+        val scrollable = screen.observedNodes.filter { it.scrollable && it.enabled }.maxByOrNull { it.bounds.area }
+        val start = target ?: webContent?.takeIf { it.scrollable } ?: scrollable
+        var gestureBounds = start?.bounds ?: webContent?.bounds
+        if (start != null) {
+            val node = resolve(screen, start.path) ?: return ActionResult(false, "The scroll target disappeared. Re-observe.")
+            try {
+                if (!node.snapshot(start.path, start.id).sameTargetAs(start) || !node.isVisibleToUser) {
+                    return ActionResult(false, "The scroll target changed. Re-observe.")
+                }
+                if (node.performScroll(scrollAction)) return result(true)
+                val parent = nearestScrollableParent(node, screen)
+                try {
+                    if (parent != null) {
+                        val rect = Rect().also(parent::getBoundsInScreen)
+                        if (!rect.isEmpty) gestureBounds = Bounds(rect.left, rect.top, rect.right, rect.bottom)
+                        if (parent.performScroll(scrollAction)) return result(true)
+                    }
+                    // Android's generic forward/backward scroll doesn't specify an axis.
+                    if (!horizontal && (node.performScroll(fallback) || parent?.performScroll(fallback) == true)) return result(true)
+                } finally { parent?.recycle() }
+            } finally {
+                node.recycle()
+            }
+        }
+        val fresh = capture()
+        if (!screen.sameWindowAs(fresh) || (target != null && fresh.remap(target) == null)) {
+            return ActionResult(false, "The app or scroll target changed. Re-observe.")
+        }
+        if (!ActionPolicy.allowsSwipe(fresh)) return ActionResult(false, "Android did not expose safe scrolling on this screen. Ask the user to scroll.")
+        val content = contentArea(fresh)
+        val area = gestureBounds?.let { bounds ->
+            Rect(bounds.left, bounds.top, bounds.right, bounds.bottom).takeIf {
+                it.intersect(content) && it.width() >= resources.displayMetrics.density * 64 &&
+                    it.height() >= resources.displayMetrics.density * 64
+            }
+        } ?: content
+        val length = if (horizontal) area.width() else area.height()
+        if (length < resources.displayMetrics.density * 96) return ActionResult(false, "No usable content area for a swipe.")
+        val from = if (forward) 0.75f else 0.25f
         val to = 1f - from
-        return if (horizontal) gesture(width * from, height / 2f, width * to, height / 2f, 260)
-        else gesture(width / 2f, height * from, width / 2f, height * to, 260)
+        val swiped = if (horizontal) gesture(area.left + area.width() * from, area.exactCenterY(), area.left + area.width() * to, area.exactCenterY(), 320)
+        else gesture(area.exactCenterX(), area.top + area.height() * from, area.exactCenterX(), area.top + area.height() * to, 320)
+        return result(swiped)
+    }
+
+    private fun AccessibilityNodeInfo.performScroll(actionId: Int): Boolean =
+        isVisibleToUser && isEnabled && !isEditable && !isCredentialField() &&
+            !className.orEmpty().endsWith("SeekBar") && actionList.any { it.id == actionId } && performAction(actionId)
+
+    private fun nearestScrollableParent(node: AccessibilityNodeInfo, screen: ScreenSnapshot): AccessibilityNodeInfo? {
+        var parent = node.parent
+        while (parent != null) {
+            val candidate = parent
+            if (candidate.windowId != screen.windowId || candidate.packageName?.toString() != screen.packageName || candidate.isCredentialField()) {
+                candidate.recycle()
+                return null
+            }
+            if (candidate.isScrollable && candidate.isVisibleToUser && candidate.isEnabled) return candidate
+            parent = candidate.parent
+            candidate.recycle()
+        }
+        return null
+    }
+
+    private fun contentArea(screen: ScreenSnapshot): Rect {
+        // Keep injected touches in the observed window, away from system gesture edges and other windows.
+        val display = Rect((screen.width * .05f).toInt(), (screen.height * .05f).toInt(),
+            (screen.width * .95f).toInt(), (screen.height * .95f).toInt())
+        val area = Rect(display)
+        val rect = Rect()
+        val visibleWindows = windows
+        try {
+            val app = visibleWindows.firstOrNull { it.id == screen.windowId } ?: return Rect()
+            app.getBoundsInScreen(rect)
+            if (!area.intersect(rect)) return Rect()
+            for (window in visibleWindows) {
+                if (window.id == app.id || window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                    (window.layer <= app.layer && window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD)) continue
+                window.getBoundsInScreen(rect)
+                if (!Rect.intersects(area, rect)) continue
+                when {
+                    rect.top <= area.top && rect.bottom < area.bottom && rect.width() >= area.width() -> area.top = rect.bottom
+                    rect.bottom >= area.bottom && rect.top > area.top && rect.width() >= area.width() -> area.bottom = rect.top
+                    else -> return Rect()
+                }
+            }
+        } finally { visibleWindows.forEach { it.recycle() } }
+        return area
+    }
+
+    /** Check beyond the visible node budget before injecting a physical tap. */
+    private fun isSafeTapPoint(screen: ScreenSnapshot, x: Float, y: Float): Boolean {
+        val root = resolve(screen, emptyList()) ?: return false
+        var visited = 0
+        fun safe(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (++visited > 6000 || depth > 60) return false
+            if (node.isCredentialField()) return !Rect().also(node::getBoundsInScreen).contains(x.toInt(), y.toInt())
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try { if (!safe(child, depth + 1)) return false } finally { child.recycle() }
+            }
+            return true
+        }
+        return try { safe(root, 0) } finally { root.recycle() }
     }
 
     /** Opening a URL skips browser chrome entirely; the URL is validated by scheme and host. */
-    fun performOpenUrl(action: DeviceAction): ActionResult {
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
-        action.validationError()?.let { return ActionResult(false, it) }
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return ActionResult(false, "Device is locked.")
+    private fun performOpenUrl(action: DeviceAction): ActionResult {
         if (!SettingsStore(this).load().browserDirectOpen) {
             return ActionResult(false, "Direct URL opening is off in Settings. Tap the address bar and use press_enter instead.")
         }
-        val uri = runCatching { android.net.Uri.parse(action.url) }.getOrNull()
-            ?: return ActionResult(false, "Invalid URL.")
-        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val uri = Uri.parse(action.url!!).normalizeScheme()
+        val intent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             clearPendingScreenEvents()
             startActivity(intent)
-            ActionResult(true, "URL opened; verify the page before acting.")
+            ActionResult(true, "Android accepted the URL. Verify the next screen before acting.")
         }.getOrElse { ActionResult(false, "No app can open this URL.") }
     }
 
     /** Global system navigation does not need a full UI-tree read first. */
-    fun performGlobal(action: DeviceAction): ActionResult {
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
-        action.validationError()?.let { return ActionResult(false, it) }
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return ActionResult(false, "Device is locked.")
+    private fun performGlobal(action: DeviceAction): ActionResult {
         val code = when (action.kind) {
             "home" -> GLOBAL_ACTION_HOME
             "back" -> GLOBAL_ACTION_BACK
@@ -324,25 +463,16 @@ class HandFreeAccessibilityService : AccessibilityService() {
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
             else -> return ActionResult(false, "Unsupported action.")
         }
-        if (ActionPolicy.decide(action, ScreenSnapshot(foregroundPackage(), emptyList())) == ActionDecision.Block) {
-            return ActionResult(false, "Screen or target is protected.")
-        }
         clearPendingScreenEvents()
         return result(performGlobalAction(code))
     }
 
     /** Launching a launchable package is validated by package name, not a screen node. */
-    fun performLaunch(action: DeviceAction): ActionResult {
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
-        action.validationError()?.let { return ActionResult(false, it) }
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return ActionResult(false, "Device is locked.")
-        if (ActionPolicy.decide(action, ScreenSnapshot(foregroundPackage(), emptyList())) == ActionDecision.Block) {
-            return ActionResult(false, "Screen or target is protected.")
-        }
+    private fun performLaunch(action: DeviceAction): ActionResult {
         val targetPackage = action.packageName.orEmpty()
-        if (targetPackage !in apps) refreshApps()
         val resolvedPackage = targetPackage.takeIf { it in apps }
-            ?: packagesByLabel.value[targetPackage.trim().lowercase()]
+            ?: resolveLaunchableApp(targetPackage)
+            ?: targetPackage.takeIf { it in apps }
             ?: return ActionResult(false, "App is not in the launchable-app list.")
         val intent = packageManager.getLaunchIntentForPackage(resolvedPackage)
             ?: return ActionResult(false, "App cannot be launched.")
@@ -353,32 +483,37 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }.getOrElse { ActionResult(false, "Android did not allow opening this app.") }
     }
 
-    private fun resolve(path: List<Int>): AccessibilityNodeInfo? {
+    private fun resolve(screen: ScreenSnapshot, path: List<Int>): AccessibilityNodeInfo? {
         var node = rootInActiveWindow ?: return null
+        if (node.windowId != screen.windowId || node.packageName?.toString() != screen.packageName) {
+            node.recycle()
+            return null
+        }
         for (index in path) {
             val child = node.getChild(index)
             node.recycle()
             node = child ?: return null
+            if (node.packageName?.toString() != screen.packageName || node.windowId != screen.windowId || node.isCredentialField()) {
+                node.recycle()
+                return null
+            }
         }
         return node
     }
 
-    private fun clickWithParents(node: AccessibilityNodeInfo, action: Int): Boolean {
-        if (node.performAction(action)) return true
-        var parent = node.parent
-        repeat(5) {
-            val currentParent = parent ?: return false
-            val clicked = currentParent.isEnabled && currentParent.performAction(action)
-            parent = if (clicked) null else currentParent.parent
-            currentParent.recycle()
-            if (clicked) return true
-        }
-        parent?.recycle()
-        return false
+    private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (!SessionStore.state.value.active || displayUnavailable()) return false
+        overlay.setVisible(false)
+        return try {
+            // Android has already accepted the stroke; wait for its callback even if the turn is cancelled.
+            withContext(NonCancellable) { withTimeoutOrNull(1_500) { dispatchStroke(x1, y1, x2, y2, duration) } == true }
+        } finally { overlay.setVisible(true) }
     }
 
-    private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean =
+    private suspend fun dispatchStroke(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean =
         suspendCancellableCoroutine { continuation ->
+            if (!continuation.isActive) return@suspendCancellableCoroutine
             val path = Path().apply {
                 moveTo(x1, y1)
                 if (x1 != x2 || y1 != y2) lineTo(x2, y2)
@@ -420,14 +555,15 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 screenChanges.receive()
                 while (withTimeoutOrNull(65) { screenChanges.receive() } != null) Unit
                 screen = capture()
-            } while (screen.packageName == "unavailable" || screen.token == previous.token)
+            } while (screen.packageName == "unavailable" || screen.sameScreenAs(previous))
             screen
         }
         return updated ?: capture()
     }
 
     companion object {
-        private val GLOBAL_KINDS = setOf("home", "back", "recents", "notifications")
+        private const val MAX_TREE_VISITS = 2_000
+        private val unsafeBrowserAddress = Regex("(?i)^(javascript|data|intent|file|content|android-app|chrome|about):")
         private val connection = MutableStateFlow(false)
         val connected = connection.asStateFlow()
         var current: HandFreeAccessibilityService? = null
@@ -439,9 +575,9 @@ class AccessibilityDevice : DeviceController {
     private fun service() = HandFreeAccessibilityService.current ?: error("Accessibility সংযোগ বিচ্ছিন্ন হয়েছে। Settings থেকে আবার চালু করুন।")
     fun resolveApp(label: String) = service().resolveLaunchableApp(label)
     override suspend fun observe() = service().capture()
-    override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot) = service().act(action, observed)
+    override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = service().act(action, observed, approval)
     override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)
     override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long) = service().observeAfterAction(previous, millis)
-    suspend fun performGlobal(action: DeviceAction) = service().performGlobal(action)
-    suspend fun performLaunch(action: DeviceAction) = service().performLaunch(action)
+    override fun elapsedRealtime(): Long = SystemClock.elapsedRealtime()
+    suspend fun navigate(action: DeviceAction) = service().act(action)
 }

@@ -9,9 +9,11 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.handfree.app.accessibility.HandFreeAccessibilityService
+import com.handfree.app.agent.ActionApproval
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.session.SessionStore
@@ -72,7 +74,7 @@ class AccessibilitySmokeTest {
             )
         }
         assertFalse(staleTap.success)
-        assertTrue(staleTap.message, staleTap.message.contains("foreground app changed"))
+        assertTrue(staleTap.message, staleTap.message.contains("foreground window changed"))
 
         val home = withContext(Dispatchers.Main) {
             HandFreeAccessibilityService.current!!.act(DeviceAction("home", "হোমে ফিরছি"), snapshot)
@@ -107,16 +109,20 @@ class AccessibilitySmokeTest {
 
     @Test fun screenshotsMaskPasswordFieldsBeforeLeavingTheDevice() = runBlocking {
         openFixture()
-        val snapshot = waitForSnapshot("Test password field did not appear") { it.nodes.any { node -> node.password } }
+        val snapshot = waitForSnapshot("Test password and OTP fields did not appear") { screen ->
+            screen.nodes.count { it.password } == 2
+        }
         assertFalse(snapshot.describe().contains("MASK_THIS_PASSWORD"))
-        val password = snapshot.nodes.first { it.password }
+        assertFalse(snapshot.describe().contains("864275"))
         val image = withContext(Dispatchers.Main) { HandFreeAccessibilityService.current!!.captureImage(snapshot) }
         val bytes = Base64.decode(image.base64, Base64.NO_WRAP)
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         try {
-            val x = ((password.bounds.left + password.bounds.right) / 2f * bitmap.width / snapshot.width).toInt()
-            val y = ((password.bounds.top + password.bounds.bottom) / 2f * bitmap.height / snapshot.height).toInt()
-            assertEquals(Color.BLACK, bitmap.getPixel(x, y))
+            snapshot.nodes.filter { it.password }.forEach { node ->
+                val x = ((node.bounds.left + node.bounds.right) / 2f * bitmap.width / snapshot.width).toInt()
+                val y = ((node.bounds.top + node.bounds.bottom) / 2f * bitmap.height / snapshot.height).toInt()
+                assertEquals(Color.BLACK, bitmap.getPixel(x, y))
+            }
         } finally { bitmap.recycle() }
     }
 
@@ -128,7 +134,7 @@ class AccessibilitySmokeTest {
             HandFreeAccessibilityService.current!!.act(DeviceAction("scroll", "নিচে স্ক্রল", nodeId = list.id, direction = "down"), fixture)
         }
         assertTrue(scrolled.message, scrolled.success)
-        waitFor("The swipe did not move the list") { ScreenFixtureActivity.scrollOffset > 0 }
+        waitForSnapshot("The swipe did not move the list") { screen -> screen.nodes.any { it.label == "List scrolled" } }
 
         val searchScreen = capture()
         val search = searchScreen.nodes.first { it.editable && !it.password && it.label.contains("Search fixture") }
@@ -136,13 +142,19 @@ class AccessibilitySmokeTest {
             HandFreeAccessibilityService.current!!.act(DeviceAction("type_text", "লিখছি", search.id, text = "hello"), searchScreen)
         }
         assertTrue(typed.message, typed.success)
-        val beforeEnter = waitForSnapshot("Search text was not set") { it.nodes.any { node -> node.editable && node.label.contains("hello") } }
+        val beforeEnter = waitForSnapshot("Search text was not set in the focused field") {
+            it.nodes.any { node -> node.editable && node.focused && node.label.contains("hello") }
+        }
         val typedSearch = beforeEnter.nodes.first { it.editable && it.label.contains("hello") }
+        val enter = DeviceAction("press_enter", "সার্চ জমা", typedSearch.id)
+        val approval = ActionApproval.request(enter, beforeEnter, SystemClock::elapsedRealtime) { true }
         val entered = withContext(Dispatchers.Main) {
-            HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "সার্চ জমা", typedSearch.id), beforeEnter)
+            HandFreeAccessibilityService.current!!.act(enter, beforeEnter, approval)
         }
         assertTrue(entered.message, entered.success)
-        waitFor("Search editor action was not delivered") { ScreenFixtureActivity.lastEditorAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
+        waitForSnapshot("Search editor action was not delivered") { screen ->
+            screen.nodes.any { it.label == "Editor action: ${EditorInfo.IME_ACTION_SEARCH}" }
+        }
 
         val beforePassword = capture()
         val password = beforePassword.nodes.first { it.password }
@@ -150,6 +162,34 @@ class AccessibilitySmokeTest {
             HandFreeAccessibilityService.current!!.act(DeviceAction("press_enter", "পাসওয়ার্ড জমা", password.id), beforePassword)
         }
         assertFalse(blocked.success)
+    }
+
+    @Test fun sensitiveTapRequiresFreshApprovalAtDispatch() = runBlocking {
+        val before = openFixture()
+        val send = before.nodes.first { it.label == "Send message" }
+        val action = DeviceAction("tap", "Send the fixture message", send.id)
+        val native = withContext(Dispatchers.Main) { HandFreeAccessibilityService.current!! }
+        val denied = withContext(Dispatchers.Main) { native.act(action, before) }
+        assertFalse(denied.success)
+        assertTrue(denied.message, denied.message.contains("approval"))
+
+        val approval = ActionApproval.request(action, before, SystemClock::elapsedRealtime) { true }
+        val list = before.nodes.first { it.label == "Gesture-only list" }
+        val scrolled = withContext(Dispatchers.Main) {
+            native.act(DeviceAction("scroll", "Scroll the fixture", nodeId = list.id, direction = "down"), before)
+        }
+        assertTrue(scrolled.message, scrolled.success)
+        val afterScroll = waitForSnapshot("The fixture did not change") { screen -> screen.nodes.any { it.label == "List scrolled" } }
+        val stale = withContext(Dispatchers.Main) { native.act(action, before, approval) }
+        assertFalse(stale.success)
+        assertTrue(stale.message, stale.message.contains("approval"))
+        val freshAction = action.copy(nodeId = afterScroll.nodes.first { it.label == "Send message" }.id)
+        val freshApproval = ActionApproval.request(freshAction, afterScroll, SystemClock::elapsedRealtime) { true }
+        val sent = withContext(Dispatchers.Main) { native.act(freshAction, afterScroll, freshApproval) }
+        assertTrue(sent.message, sent.success)
+        val afterSend = waitForSnapshot("The approved message was not sent") { screen -> screen.nodes.any { it.label == "Message sent in fixture" } }
+        val repeated = withContext(Dispatchers.Main) { native.act(freshAction, afterSend, freshApproval) }
+        assertFalse(repeated.success)
     }
 
     private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {
@@ -180,7 +220,8 @@ class AccessibilitySmokeTest {
         testContext.startActivity(Intent().setClassName(testContext.packageName, ScreenFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         return waitForSnapshot("Fixture did not come to the foreground") {
-            it.packageName == testContext.packageName && it.nodes.any { node -> node.label == "Gesture-only list" }
+            it.packageName == testContext.packageName && it.nodes.any { node -> node.label == "Gesture-only list" } &&
+                it.nodes.any { node -> node.focused && node.label.contains("Search fixture") }
         }
     }
 
