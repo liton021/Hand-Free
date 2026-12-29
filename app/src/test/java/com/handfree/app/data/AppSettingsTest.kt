@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppSettingsTest {
+    @Test fun `live uses only its own Google profile even with an invalid Classic setup`() {
+        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fake-live", liveVoice = "Kore",
+            agent = ModelConnection(provider = ApiProvider.OpenAiCompatible, endpoint = "", model = "", apiKey = "fake-classic"),
+            vision = ModelConnection(endpoint = "", model = ""))
+        assertTrue(settings.live)
+        assertTrue(settings.configured)
+        assertEquals("fake-live", settings.googleLiveKey)
+        assertEquals("gemini-4-live", settings.liveModel)
+        assertFalse(settings.liveSpeakReplies)
+        assertFalse(settings.copy(liveKey = null).configured)
+        assertFalse(settings.copy(liveKey = "").configured)
+        assertFalse(settings.copy(voiceEngine = VoiceEngine.Classic).configured)
+        val migrated = settings.copy(liveKey = null, agent = ModelConnection(apiKey = "old-google"))
+        assertEquals("old-google", migrated.googleLiveKey)
+        assertFalse(migrated.copy(liveKey = "").configured)
+    }
     @Test fun `accepts HTTPS Google and compatible provider URLs`() {
         assertNull(ModelConnection.endpointError(ModelConnection.GOOGLE_ENDPOINT))
         assertNull(ModelConnection.endpointError("https://gateway.example.com:8443/openai/v1/"))

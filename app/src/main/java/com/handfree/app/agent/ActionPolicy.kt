@@ -157,6 +157,10 @@ object VoiceCommands {
         "stop", "stop now", "stop session", "cancel session", "থামো", "থামুন", "থামাও", "বন্ধ করো", "সেশন বন্ধ করো",
     )
     fun isPause(text: String) = normalize(text) in setOf("pause", "pause session", "বিরতি", "একটু থামো", "অপেক্ষা করো")
+    fun isCancelTask(text: String) = normalize(text) in setOf(
+        "দাঁড়াও", "দাঁড়াও", "দাঁড়ান", "দাঁড়ান", "বাদ দাও", "এই কাজটা বাদ দাও", "কাজটা বাতিল করো",
+        "cancel", "cancel task", "stop task", "never mind", "nevermind",
+    )
 
     /**
      * Speech recognizers rarely return exactly "হ্যাঁ": they add particles,

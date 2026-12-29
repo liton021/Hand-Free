@@ -18,6 +18,7 @@ class SettingsStoreTest {
             agent = ModelConnection(apiKey = "fake-agent-secret", supportsVision = false),
             vision = ModelConnection.defaults(ModelRole.Vision, ApiProvider.OpenAiCompatible).copy(apiKey = "fake-vision-secret", useAgentKey = false),
             speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "fake-speech-secret", useAgentKey = false),
+            liveKey = "fake-live-secret", liveSpeakReplies = true, liveVoice = "Kore",
             visionMode = VisionMode.Separate,
             voice = "Puck",
         )
@@ -25,7 +26,7 @@ class SettingsStoreTest {
             store.save(settings)
             assertEquals(settings, store.load())
             val onDisk = preferences.all.values.joinToString()
-            listOf("fake-agent-secret", "fake-vision-secret", "fake-speech-secret").forEach { assertFalse(onDisk.contains(it)) }
+            listOf("fake-agent-secret", "fake-vision-secret", "fake-speech-secret", "fake-live-secret").forEach { assertFalse(onDisk.contains(it)) }
         } finally { store.save(original) }
     }
 }

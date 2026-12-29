@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class SessionPhase(val label: String) {
+    Connecting("সংযোগ হচ্ছে"),
     Idle("প্রস্তুত"), Listening("শুনছি"), Thinking("পরের ধাপ ভাবছি"), Acting("কাজ করছি"),
     Speaking("উত্তর বলছি"), Confirming("আপনার অনুমতির অপেক্ষায়"), Paused("কথা বলতে আইকনে চাপুন"), Error("সেশন থেমেছে"),
 }
@@ -39,10 +40,10 @@ object SessionStore {
     private var nextApprovalId = 0L
     val controls = Channel<SessionControl>(Channel.CONFLATED)
 
-    fun begin() {
+    fun begin(phase: SessionPhase = SessionPhase.Listening) {
         cancelApproval()
         while (controls.tryReceive().isSuccess) { /* Drop controls from an ended session. */ }
-        mutable.value = SessionState(active = true, phase = SessionPhase.Listening)
+        mutable.value = SessionState(active = true, phase = phase)
     }
     fun phase(phase: SessionPhase) {
         mutable.update {

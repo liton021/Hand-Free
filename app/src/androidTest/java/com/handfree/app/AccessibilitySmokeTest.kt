@@ -164,6 +164,33 @@ class AccessibilitySmokeTest {
         assertFalse(blocked.success)
     }
 
+    @Test fun liveJpegIsMaskedAndSmallScrollMovesTheSelectedList() = runBlocking {
+        val before = openFixture()
+        val service = HandFreeAccessibilityService.current!!
+        val image = withContext(Dispatchers.Main) { service.captureImage(before, live = true) }
+        assertEquals("image/jpeg", image.mimeType)
+        assertTrue(maxOf(image.width, image.height) <= 1152)
+        val bytes = Base64.decode(image.base64, Base64.NO_WRAP)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        try {
+            assertEquals(2, before.nodes.count { it.password })
+            before.nodes.filter { it.password }.forEach { node ->
+                val x = ((node.bounds.left + node.bounds.right) / 2f * bitmap.width / before.width).toInt()
+                val y = ((node.bounds.top + node.bounds.bottom) / 2f * bitmap.height / before.height).toInt()
+                val pixel = bitmap.getPixel(x, y)
+                assertTrue(Color.red(pixel) < 8 && Color.green(pixel) < 8 && Color.blue(pixel) < 8)
+            }
+        } finally { bitmap.recycle() }
+        val list = before.nodes.first { it.label == "Gesture-only list" }
+        val action = DeviceAction("scroll", "একটু নিচে", list.id, direction = "down", scrollAmount = .15f)
+        val result = withContext(Dispatchers.Main) { service.act(action, before) }
+        assertTrue(result.message, result.success)
+        val after = waitForSnapshot("Short scroll did not move list") { s -> s.nodes.any { it.label == "List scrolled" } }
+        val anchor = before.nodes.first { it.label == "List item 3" }
+        val delta = anchor.bounds.top - after.nodes.first { it.label == anchor.label }.bounds.top
+        assertTrue("Short scroll moved $delta px", delta in 1..((list.bounds.bottom - list.bounds.top) / 3))
+    }
+
     @Test fun sensitiveTapRequiresFreshApprovalAtDispatch() = runBlocking {
         val before = openFixture()
         val send = before.nodes.first { it.label == "Send message" }

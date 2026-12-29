@@ -305,7 +305,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (action.kind == "scroll") {
             authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
             clearPendingScreenEvents()
-            return scrollWithFallback(fresh, target, action.direction!!, approval != null)
+            return scrollWithFallback(fresh, target, action.direction!!, approval != null, action.scrollAmount)
         }
         val selected = checkNotNull(target)
         val effective = if (action.kind in setOf("tap", "long_press")) {
@@ -381,7 +381,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
      * Scroll chain: the target (or nearest scrollable ancestor) gets the semantic scroll action;
      * if the page exposes no scrollable node, a gesture swipe inside the content area still scrolls.
      */
-    private suspend fun scrollWithFallback(screen: ScreenSnapshot, target: ScreenNode?, direction: String, confirmed: Boolean): ActionResult {
+    private suspend fun scrollWithFallback(screen: ScreenSnapshot, target: ScreenNode?, direction: String, confirmed: Boolean, amount: Float?): ActionResult {
         val scrollAction = when (direction) {
             "up" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
             "down" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
@@ -401,16 +401,16 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 if (!node.snapshot(start.path, start.id).sameTargetAs(start) || !node.isVisibleToUser) {
                     return ActionResult(false, "The scroll target changed. Re-observe.")
                 }
-                if (node.performScroll(scrollAction)) return result(true)
+                if (node.performScroll(scrollAction, amount)) return result(true)
+                if (!horizontal && node.performScroll(fallback, amount)) return result(true)
                 val parent = nearestScrollableParent(node, screen)
                 try {
-                    if (parent != null) {
+                    if (parent != null && (!node.isScrollable || amount == null || amount == 1f)) {
                         val rect = Rect().also(parent::getBoundsInScreen)
                         if (!rect.isEmpty) gestureBounds = Bounds(rect.left, rect.top, rect.right, rect.bottom)
-                        if (parent.performScroll(scrollAction)) return result(true)
+                        if (parent.performScroll(scrollAction, amount)) return result(true)
+                        if (!horizontal && parent.performScroll(fallback, amount)) return result(true)
                     }
-                    // Android's generic forward/backward scroll doesn't specify an axis.
-                    if (!horizontal && (node.performScroll(fallback) || parent?.performScroll(fallback) == true)) return result(true)
                 } finally { parent?.recycle() }
             } finally {
                 node.recycle()
@@ -431,16 +431,23 @@ class HandFreeAccessibilityService : AccessibilityService() {
         } ?: content
         val length = if (horizontal) area.width() else area.height()
         if (length < resources.displayMetrics.density * 96) return ActionResult(false, "No usable content area for a swipe.")
-        val from = if (forward) 0.75f else 0.25f
+        val distance = (amount ?: .5f).coerceAtMost(.75f)
+        val from = .5f + (if (forward) distance else -distance) / 2f
         val to = 1f - from
         val swiped = if (horizontal) gesture(area.left + area.width() * from, area.exactCenterY(), area.left + area.width() * to, area.exactCenterY(), 320)
         else gesture(area.exactCenterX(), area.top + area.height() * from, area.exactCenterX(), area.top + area.height() * to, 320)
         return result(swiped)
     }
 
-    private fun AccessibilityNodeInfo.performScroll(actionId: Int): Boolean =
-        isVisibleToUser && isEnabled && !isEditable && !isCredentialField() &&
-            className?.endsWith("SeekBar") != true && actionList.any { it.id == actionId } && performAction(actionId)
+    private fun AccessibilityNodeInfo.performScroll(actionId: Int, amount: Float?): Boolean {
+        if (!isVisibleToUser || !isEnabled || isEditable || isCredentialField() ||
+            className?.endsWith("SeekBar") == true || actionList.none { it.id == actionId }) return false
+        if (amount == null || amount == 1f) return performAction(actionId)
+        if (Build.VERSION.SDK_INT < 35 || !isGranularScrollingSupported) return false
+        return performAction(actionId, Bundle().apply {
+            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_SCROLL_AMOUNT_FLOAT, amount)
+        })
+    }
 
     private fun nearestScrollableParent(node: AccessibilityNodeInfo, screen: ScreenSnapshot): AccessibilityNodeInfo? {
         var parent = node.parent
@@ -609,9 +616,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
         return resources.displayMetrics.let { it.widthPixels to it.heightPixels }
     }
 
-    suspend fun captureImage(observed: ScreenSnapshot): ScreenImage = ScreenshotCapture(this, ::capture) { visible ->
+    suspend fun captureImage(observed: ScreenSnapshot, live: Boolean = false): ScreenImage = ScreenshotCapture(this, ::capture) { visible ->
         overlay.setVisible(visible)
-    }.capture(observed)
+    }.capture(observed, live)
 
     private fun isAccessibilityEnabled(): Boolean = feedbackAvailable()
 
@@ -646,6 +653,7 @@ class AccessibilityDevice : DeviceController {
     override suspend fun observe() = service().capture()
     override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = service().act(action, observed, approval)
     override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)
+    suspend fun liveFrame(observed: ScreenSnapshot) = service().captureImage(observed, live = true)
     override suspend fun observeAfterAction(previous: ScreenSnapshot, millis: Long) = service().observeAfterAction(previous, millis)
     override fun elapsedRealtime(): Long = SystemClock.elapsedRealtime()
     suspend fun navigate(action: DeviceAction) = service().act(action)

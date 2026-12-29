@@ -39,6 +39,7 @@ data class DeviceAction(
     val x: Float? = null,
     val y: Float? = null,
     val url: String? = null,
+    @SerialName("scroll_amount") val scrollAmount: Float? = null,
 ) {
     val isNavigation: Boolean get() = kind in navigationKinds
     val usesScreen: Boolean get() = !isNavigation && kind !in setOf("launch_app", "open_url", "wait")
@@ -54,6 +55,8 @@ data class DeviceAction(
         kind == "launch_app" && packageName.isNullOrBlank() -> "package_name is required."
         kind == "open_url" && !validUrl(url) -> "A plain http or https URL is required."
         kind == "scroll" && direction !in setOf("up", "down", "left", "right") -> "Invalid scroll direction."
+        scrollAmount != null && (kind != "scroll" || !scrollAmount.isFinite() || scrollAmount !in 0.1f..1f) ->
+            "scroll_amount is only valid for scroll and must be between 0.1 and 1.0."
         kind == "swipe" && listOf(startX, startY, endX, endY).any { it == null || !it.isFinite() || it !in 0.05f..0.95f } ->
             "Swipe coordinates must be between 0.05 and 0.95."
         kind == "swipe" && maxOf(abs(startX!! - endX!!), abs(startY!! - endY!!)) < 0.12f ->

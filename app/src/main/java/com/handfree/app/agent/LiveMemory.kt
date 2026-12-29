@@ -13,6 +13,15 @@ class LiveMemory(
     private val steps = ArrayDeque<String>()
     private val recent = ArrayDeque<String>()
 
+    fun discardTask() {
+        goal = ""
+        currentApp = ""
+        pendingConfirmation = ""
+        lastAssistant = ""
+        steps.clear()
+        recent.clear()
+    }
+
     fun onUserText(text: String) {
         val clean = clean(text, 320)
         if (clean.isBlank()) return

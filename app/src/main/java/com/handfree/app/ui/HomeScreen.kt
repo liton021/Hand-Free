@@ -103,6 +103,8 @@ fun HomeScreen(
                 }
                 Text(when {
                     session.active -> "অন্য অ্যাপেও থামান কন্ট্রোল থাকবে"
+                    settings.live && !settings.configured -> "শুরু করতে Gemini Live-এর Google API key দিন"
+                    settings.live -> if (settings.liveSpeakReplies) "Gemini Live · কণ্ঠে উত্তর" else "Gemini Live · শুধু কাজ"
                     !settings.configured -> "API ছাড়াও হোম, স্ক্রল ও অ্যাপ খোলার দ্রুত নির্দেশ চলবে"
                     else -> "শুনছি দেখালে আপনার নির্দেশ বলুন"
                 },
@@ -130,13 +132,13 @@ fun HomeScreen(
                 }
                 val caption = session.caption
                 Text(when {
-                    session.confirmation != null -> "কাজটি নিশ্চিত করতে হ্যাঁ অথবা না বলুন।"
+                    session.confirmation != null -> "নিচে কাজটি যাচাই করে অনুমতি দিন বা বাতিল করুন।"
                     caption.isNotBlank() -> caption
                     session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
                     session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
                     session.phase == SessionPhase.Speaking -> session.utterance
                     session.active -> "${session.phase.label}…"
-                    else -> "যেমন: “YouTube খুলে রবীন্দ্রসংগীত খুঁজে দাও”"
+                    else -> "যেমন: “সেটিংস খোলো, ব্যাটারি খুঁজে দাও”"
                 }, color = if (session.confirmation != null || caption.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
                     modifier = Modifier.padding(bottom = 24.dp))
             }
@@ -172,7 +174,12 @@ fun HomeScreen(
                 Text("শুরু করার প্রস্তুতি", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 12.dp))
                 Surface(color = Color.White, shape = RoundedCornerShape(20.dp)) {
                     Column {
-                        SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", if (settings.configured) "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে" else "কাজ ও প্রয়োজন হলে ভিশন/কণ্ঠের API দিন", settings.configured, onSettings)
+                        SetupRow(Icons.Rounded.Tune, "মডেল ও কণ্ঠ", when {
+                            settings.live && !settings.configured -> "Gemini Live · Google API key দিন"
+                            settings.live -> settings.liveModel
+                            settings.configured -> "${settings.agent.provider.label} · সংযোগের তথ্য দেওয়া আছে"
+                            else -> "কাজ ও প্রয়োজন হলে ভিশন/কণ্ঠের API দিন"
+                        }, settings.configured, onSettings)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
                         SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি",
                             AccessibilityState.label(accessibility), accessibility == AccessibilityStatus.Connected, onAccessibility)

@@ -31,7 +31,7 @@ class ScreenshotCapture(
     private val observe: () -> ScreenSnapshot,
     private val setOverlayVisible: (Boolean) -> Unit,
 ) {
-    suspend fun capture(expected: ScreenSnapshot): ScreenImage {
+    suspend fun capture(expected: ScreenSnapshot, live: Boolean = false): ScreenImage {
         if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("Screenshot vision-এর জন্য Android 11 বা নতুন সংস্করণ লাগবে। UI-এর লেখা দিয়ে কাজ করা যাবে।")
         check(SessionStore.state.value.active) { "সেশন থেমেছে।" }
         check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "ফোন আনলক করুন।" }
@@ -53,12 +53,17 @@ class ScreenshotCapture(
                     val paint = Paint().apply { color = Color.BLACK }
                     val canvas = Canvas(bitmap)
                     verifiedMasks.forEach { canvas.drawRect(it, paint) }
-                    val scale = (1440f / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
+                    val scale = ((if (live) 1152f else 1440f) / maxOf(bitmap.width, bitmap.height)).coerceAtMost(1f)
                     val resized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap,
                         (bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt(), true) else bitmap
                     try {
-                        val bytes = ByteArrayOutputStream().use { output -> resized.compress(Bitmap.CompressFormat.PNG, 100, output); output.toByteArray() }
-                        ScreenImage(Base64.encodeToString(bytes, Base64.NO_WRAP), width = resized.width, height = resized.height)
+                        val bytes = ByteArrayOutputStream().use { output ->
+                            check(resized.compress(if (live) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                                if (live) 72 else 100, output))
+                            output.toByteArray()
+                        }
+                        ScreenImage(Base64.encodeToString(bytes, Base64.NO_WRAP), if (live) "image/jpeg" else "image/png",
+                            width = resized.width, height = resized.height)
                     } finally { if (resized !== bitmap) resized.recycle() }
                 }
                 check(SessionStore.state.value.active) { "সেশন থেমেছে।" }

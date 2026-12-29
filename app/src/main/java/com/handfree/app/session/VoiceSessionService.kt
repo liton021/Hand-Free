@@ -83,7 +83,7 @@ class VoiceSessionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        SessionStore.begin()
+        SessionStore.begin(SessionPhase.Connecting)
         stateWatcher = scope.launch {
             SessionStore.state.collect { state ->
                 if (state.active) runCatching { getSystemService(NotificationManager::class.java).notify(1, notification(state)) }
@@ -125,7 +125,8 @@ class VoiceSessionService : Service() {
                 }
             }
         }
-        if (configurationError == null && settings.voiceEngine == VoiceEngine.GeminiLive) {
+        if (settings.voiceEngine == VoiceEngine.GeminiLive) {
+            check(configurationError == null) { configurationError.orEmpty() }
             GeminiLiveSession(applicationContext, settings, AccessibilityDevice(), onStop = ::stopSession).run()
             return
         }
@@ -328,7 +329,8 @@ class VoiceSessionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Hand Free · ${state.phase.label}")
-            .setContentText(state.caption.ifBlank { state.events.lastOrNull()?.text ?: "ভাসমান আইকন থেকে কথা বলুন বা সেশন থামান।" }.take(180))
+            .setVisibility(android.app.Notification.VISIBILITY_SECRET)
+            .setContentText("ভাসমান আইকনে বিস্তারিত দেখুন বা এখান থেকে সেশন থামান।")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))
             .addAction(R.drawable.ic_notification, "বিরতি", control(PAUSE, 3))

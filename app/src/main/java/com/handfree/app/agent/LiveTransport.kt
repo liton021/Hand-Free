@@ -38,14 +38,19 @@ class LiveConnection internal constructor(
 }
 
 class LiveTransport(private val client: OkHttpClient = defaultClient()) {
-    suspend fun connect(url: String): LiveConnection = suspendCancellableCoroutine { continuation ->
-        val channel = Channel<LiveTransportEvent>(Channel.UNLIMITED)
+    suspend fun connect(url: String, googleKey: String? = null): LiveConnection = suspendCancellableCoroutine { continuation ->
+        val channel = Channel<LiveTransportEvent>(128)
         val httpUrl = when {
             url.startsWith("wss://") -> "https://" + url.removePrefix("wss://")
             url.startsWith("ws://") -> "http://" + url.removePrefix("ws://")
             else -> url
         }
-        val request = Request.Builder().url(httpUrl).build()
+        val request = Request.Builder().url(httpUrl).apply {
+            if (googleKey != null) {
+                require(httpUrl == "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+                header("x-goog-api-key", googleKey)
+            }
+        }.build()
         val webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (continuation.isActive) continuation.resume(LiveConnection(webSocket, channel))
@@ -53,11 +58,15 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                channel.trySend(LiveTransportEvent.Message(text))
+                // Never drop a Stop or a cancellation behind queued audio. Abandon an overloaded socket.
+                if (channel.trySend(LiveTransportEvent.Message(text)).isFailure) {
+                    channel.cancel()
+                    webSocket.cancel()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                channel.trySend(LiveTransportEvent.Message(bytes.utf8()))
+                onMessage(webSocket, bytes.utf8())
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -70,7 +79,7 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (continuation.isActive) continuation.resumeWithException(t)
+                if (continuation.isActive) continuation.resumeWithException(LiveConnectException(response?.code))
                 channel.trySend(LiveTransportEvent.Failed(t, response?.code))
                 channel.close()
             }
@@ -93,3 +102,5 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             .build()
     }
 }
+
+class LiveConnectException(val status: Int?) : Exception("Live WebSocket handshake failed")

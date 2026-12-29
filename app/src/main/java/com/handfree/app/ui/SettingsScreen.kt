@@ -26,7 +26,9 @@ import com.handfree.app.data.*
 fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettings) -> String?) {
     var draft by remember { mutableStateOf(settings) }
     var role by remember { mutableStateOf(ModelRole.Agent) }
-    var reveal by remember(role) { mutableStateOf(false) }
+    var reveal by remember(role, draft.voiceEngine) { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(draft.voiceEngine, role) { scroll.scrollTo(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var liveContextText by remember { mutableStateOf(settings.liveContextTokens.toString()) }
     val profile = draft.connection(role)
@@ -38,6 +40,15 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "ফিরে যান") }
             })
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(draft.live, {
+                    role = ModelRole.Agent
+                    draft = draft.copy(voiceEngine = VoiceEngine.GeminiLive); error = null
+                }, label = { Text("Gemini Live") }, modifier = Modifier.testTag("voice-engine-GeminiLive"))
+                FilterChip(!draft.live, {
+                    draft = draft.copy(voiceEngine = VoiceEngine.Classic); error = null
+                }, label = { Text("Classic") }, modifier = Modifier.testTag("voice-engine-Classic"))
+            }
+            if (!draft.live) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModelRole.entries.forEach { option ->
                     FilterChip(role == option, { role = option; error = null }, label = { Text(option.label) },
                         modifier = Modifier.weight(1f).testTag("role-${option.name}"))
@@ -45,8 +56,9 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
             }
         }
     }) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        Column(Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(scroll).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (!draft.live) {
             Text(when (role) { ModelRole.Agent -> "কথা বুঝবে, কাজ করবে"; ModelRole.Vision -> "প্রয়োজনে স্ক্রিন দেখবে"; ModelRole.Speech -> "উত্তর কণ্ঠে শোনানো (ঐচ্ছিক)" },
                 fontSize = 24.sp, fontWeight = FontWeight.Medium)
             Text(when (role) {
@@ -121,22 +133,31 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 }
             }
 
-            HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            Text("ভয়েস ইঞ্জিন", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(draft.voiceEngine == VoiceEngine.Classic, {
-                    draft = draft.copy(voiceEngine = VoiceEngine.Classic); error = null
-                }, label = { Text("আলাদা STT/TTS") }, modifier = Modifier.testTag("voice-engine-Classic"))
-                FilterChip(draft.voiceEngine == VoiceEngine.GeminiLive, {
-                    draft = draft.copy(voiceEngine = VoiceEngine.GeminiLive, voice = draft.voice.ifBlank { "Kore" })
-                    error = draft.liveConfigurationError()
-                }, label = { Text("Gemini Live") }, modifier = Modifier.testTag("voice-engine-GeminiLive"))
-            }
-            if (draft.voiceEngine == VoiceEngine.GeminiLive) {
-                Text("Gemini Live একই সেশনে কথা শোনে, স্ক্রিনের ফ্রেম দেখে ও কণ্ঠে উত্তর দেয়। তাই আলাদা ভিশন ও TTS সংযোগ লাগে না; কাজ ও উত্তর সংযোগে Google Gemini key ও default base URL লাগবে। উপরের ভিশন/কণ্ঠ ট্যাব ক্লাসিক মোডের জন্য।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+            } else {
+                Text("কথা শুনে ফোনে কাজ", fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                Text("একটি Google সংযোগে মাইকের অডিও, স্ক্রিনের তথ্য ও কাজের ফল যাবে। আলাদা ভিশন বা কণ্ঠের key লাগবে না।", color = Slate, lineHeight = 22.sp)
+                OutlinedTextField(draft.googleLiveKey, { draft = draft.copy(liveKey = it); error = null },
+                    label = { Text("Google API key") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-key"),
+                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = { IconButton(onClick = { reveal = !reveal }) {
+                        Icon(if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (reveal) "Key লুকান" else "Key দেখুন")
+                    } }, supportingText = { Text("ফোনে Android Keystore দিয়ে এনক্রিপ্ট করা থাকে।") })
                 OutlinedTextField(draft.liveModel, { draft = draft.copy(liveModel = it); error = null }, label = { Text("Live model ID") },
                     singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-model"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
-                OutlinedTextField(draft.voice, { draft = draft.copy(voice = it); error = null }, label = { Text("Live voice") },
+                Text("উত্তর", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!draft.liveSpeakReplies, { draft = draft.copy(liveSpeakReplies = false) },
+                        label = { Text("শুধু কাজ") }, modifier = Modifier.testTag("live-quiet"))
+                    FilterChip(draft.liveSpeakReplies, { draft = draft.copy(liveSpeakReplies = true) },
+                        label = { Text("কথা বলুন") }, modifier = Modifier.testTag("live-spoken"))
+                }
+                Text(if (draft.liveSpeakReplies) "উত্তর সরাসরি Gemini-এর কণ্ঠে শুনবেন।" else "উত্তর শুধু স্ক্রিনে দেখাবে। অনুমতি চাইলে ফোনের কণ্ঠ শোনা যেতে পারে।",
+                    color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+                SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
+                    "Android 11+ এ সেকেন্ডে সর্বোচ্চ একটি ছবি। পাসওয়ার্ডের অংশ ঢেকে দেওয়া হয়। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।",
+                    draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
+                OutlinedTextField(draft.googleLiveVoice, { draft = draft.copy(liveVoice = it); error = null }, label = { Text("Live voice") },
                     singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-voice"),
                     supportingText = { Text("যেমন Kore, Puck, Charon") })
                 OutlinedTextField(liveContextText, { value ->
@@ -147,9 +168,6 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 }, label = { Text("Context budget (tokens)") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("live-context"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     supportingText = { Text("80% এ পৌঁছালে ছোট summary নিয়ে নতুন Live সেশনে চলে যাবে। 5000–128000।") })
-                SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
-                    "চালু থাকলে Android 11+ এ শুধু স্ক্রিন বদলালে কম হারে স্ক্রিনশট Live মডেলে যায়; password অংশ ঢাকা থাকে ও নিজের স্ক্রিন বাদ যায়।",
-                    draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
             }
 
             HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -165,24 +183,21 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 FilterChip(draft.language == "bn-BD", { draft = draft.copy(language = "bn-BD") }, label = { Text("বাংলা") })
                 FilterChip(draft.language == "en-US", { draft = draft.copy(language = "en-US") }, label = { Text("English") })
             }
-            SettingSwitch("ফোনে ভয়েস চিনতে অগ্রাধিকার", "Android 12+ ও ভাষা প্যাক থাকলে on-device recognition। অন্য ক্ষেত্রে ফোনের speech service ব্যবহৃত হবে; সেটি অডিও সার্ভারে পাঠাতে পারে।",
+            if (!draft.live) SettingSwitch("ফোনে ভয়েস চিনতে অগ্রাধিকার", "Android 12+ ও ভাষা প্যাক থাকলে on-device recognition। অন্য ক্ষেত্রে ফোনের speech service ব্যবহৃত হবে; সেটি অডিও সার্ভারে পাঠাতে পারে।",
                 draft.preferOnDevice) { draft = draft.copy(preferOnDevice = it) }
             Text("সেশন চালুর পর অন্য অ্যাপে গেলেও ভাসমান আইকন ও notification থাকবে। আইকন সরানো, নতুন নির্দেশ শোনা, বিরতি ও থামানো যাবে।", color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
-                val liveError = draft.liveConfigurationError()
-                val invalid = ModelRole.entries.firstOrNull { draft.connection(it).formatError() != null }
+                val liveError = if (draft.live) draft.configurationError() else null
+                val invalid = ModelRole.entries.firstOrNull { !draft.live && draft.connection(it).formatError() != null }
                 when {
-                    liveError != null -> {
-                        error = liveError
-                        if (draft.agent.provider != ApiProvider.Google ||
-                            draft.agent.endpoint.trim().trimEnd('/') != ModelConnection.GOOGLE_ENDPOINT) role = ModelRole.Agent
-                    }
+                    liveError != null -> error = liveError
                     invalid != null -> { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
-                    else -> error = onSave(draft)
+                    else -> error = onSave(draft.copy(disclosureAccepted = settings.disclosureAccepted &&
+                        settings.voiceEngine == draft.voiceEngine && (!draft.live || settings.liveScreenFrames == draft.liveScreenFrames)))
                 }
             }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
-                Text("সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
+                Text(if (draft.live) "Live সেটিংস সেভ করুন" else "সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
             }
         }
     }

@@ -109,4 +109,11 @@ class LiveProtocolTest {
         assertFalse(error.contains("secret provider detail"))
         assertTrue(runCatching { LiveProtocol.parse("not json") }.isFailure)
     }
+
+    @Test fun `ongoing interaction survives talker turn boundaries and jpeg is encoded once`() {
+        val message = LiveProtocol.parse("""{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}""")
+        assertTrue(message.turnComplete)
+        assertEquals("IN_PROGRESS", message.interactionStatus)
+        assertEquals(LiveProtocol.realtimeVideo(byteArrayOf(4, 5, 6)), LiveProtocol.realtimeVideo("BAUG"))
+    }
 }

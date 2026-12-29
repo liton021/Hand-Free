@@ -151,6 +151,7 @@ class HttpAgentModel(
                   "node_id":{"type":"integer","description":"ID from the latest observation. Required for tap, long_press, type_text and press_enter; optional for scroll. Omit for other actions."},
                   "text":{"type":"string","description":"Replacement text for type_text. No passwords or newline characters."},
                   "direction":{"type":"string","enum":["up","down","left","right"],"description":"For scroll: the direction of content to reveal."},
+                  "scroll_amount":{"type":"number","minimum":0.1,"maximum":1,"description":"Only for scroll: fraction of the visible list. Use 0.15 for a little (একটু), 0.1 for a small step, 0.5 for half a page, 1 for a page. Recheck the result."},
                   "package_name":{"type":"string","description":"For launch_app: exact package from the launchable-app list (an exact app label is also accepted)."},
                   "url":{"type":"string","description":"For open_url: a plain http or https page to open directly in the browser."},
                   "start_x":{"type":"number","minimum":0.05,"maximum":0.95},

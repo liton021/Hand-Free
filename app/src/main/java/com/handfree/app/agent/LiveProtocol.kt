@@ -40,6 +40,7 @@ data class LiveServerMessage(
     val generationComplete: Boolean = false,
     val turnComplete: Boolean = false,
     val waitingForInput: Boolean = false,
+    val interactionStatus: String? = null,
     val toolCalls: List<LiveFunctionCall> = emptyList(),
     val cancelledToolIds: List<String> = emptyList(),
     val goAwayTimeLeft: String? = null,
@@ -180,10 +181,12 @@ object LiveProtocol {
         putJsonObject("realtimeInput") { put("audioStreamEnd", true) }
     }
 
-    fun realtimeVideo(jpeg: ByteArray): JsonObject = buildJsonObject {
+    fun realtimeVideo(jpeg: ByteArray): JsonObject = realtimeVideo(Base64.getEncoder().encodeToString(jpeg))
+
+    fun realtimeVideo(encodedJpeg: String): JsonObject = buildJsonObject {
         putJsonObject("realtimeInput") {
             putJsonObject("video") {
-                put("data", Base64.getEncoder().encodeToString(jpeg))
+                put("data", encodedJpeg)
                 put("mimeType", VIDEO_MIME)
             }
         }
@@ -257,6 +260,7 @@ object LiveProtocol {
             generationComplete = server?.get("generationComplete")?.jsonPrimitive?.booleanOrNull == true,
             turnComplete = server?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true,
             waitingForInput = server?.get("waitingForInput")?.jsonPrimitive?.booleanOrNull == true,
+            interactionStatus = server?.get("interactionStatus")?.jsonPrimitive?.contentOrNull,
             toolCalls = toolCalls,
             cancelledToolIds = cancelled,
             goAwayTimeLeft = (root["goAway"] as? JsonObject)?.get("timeLeft")?.jsonPrimitive?.contentOrNull,

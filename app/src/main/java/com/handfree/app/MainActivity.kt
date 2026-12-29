@@ -81,7 +81,16 @@ class MainActivity : ComponentActivity() {
                 if (consentAction != null) AlertDialog(
                     onDismissRequest = { consentAction = null },
                     title = { Text("ফোনে কাজ করার অনুমতি") },
-                    text = { Text("Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে এবং ট্যাপ, লেখা বসানো ও স্ক্রল করবে।\n\nআপনার নির্দেশ, UI-এর লেখা ও অ্যাপের নাম মূল মডেলের সেবায় যাবে। দেখতে চাইলে screenshot মূল বা আলাদা vision সেবায় যাবে। Password হিসেবে চিহ্নিত ফিল্ডের লেখা ও ছবির অংশ ঢেকে দেওয়া হয়; বাকি দৃশ্যমান তথ্য ছবিতে থাকতে পারে। উত্তর কণ্ঠে বলুন চালু থাকলে বলা উত্তর নির্বাচিত TTS সেবায় যাবে; নাহলে উত্তর ফোনেই দেখানো হবে।\n\nGemini Live মোড চালু থাকলে মাইক্রোফোনের অডিও ধারাবাহিকভাবে Google Live সেশনে যাবে এবং চালু থাকলে শুধু স্ক্রিন বদলালে স্ক্রিনশট (password অংশ ঢাকা) Live মডেলে যাবে; সেশন থামালে বা বিরতি দিলে পাঠানো বন্ধ হবে।\n\nসেশন চালু রেখে অন্য অ্যাপে কাজ করা যাবে। ভাসমান আইকন বা notification থেকে বিরতি ও থামানো যাবে।") },
+                    text = { Text(buildString {
+                        append("সক্রিয় সেশনে Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে, ট্যাপ করবে, লিখবে ও স্ক্রল করবে।\n\n")
+                        if (settings.live) {
+                            append("মাইকের সরাসরি অডিও, প্রয়োজনীয় স্ক্রিনের লেখা, বাটন ও অ্যাপের নাম Google Gemini Live-এ যাবে। ")
+                            append(if (settings.liveScreenFrames) "স্ক্রিনের ছবিও যাবে (সেকেন্ডে সর্বোচ্চ একটি)।" else "স্ক্রিনের ছবি পাঠানো বন্ধ আছে।")
+                        } else {
+                            append("আপনার নির্দেশ, স্ক্রিনের লেখা ও অ্যাপের নাম নির্বাচিত মডেলে, প্রয়োজনে ছবি ভিশন সেবায় ও বক্তব্য TTS সেবায় যেতে পারে। ফোনের speech service-ও অনলাইনে কাজ করতে পারে।")
+                        }
+                        append("\n\nপাসওয়ার্ড হিসেবে শনাক্ত অংশ ঢেকে দেওয়া হয়। অন্য ব্যক্তিগত তথ্য দৃশ্যমান থাকতে পারে। গোপন স্ক্রিনে যাওয়ার আগে ভাসমান আইকন বা নোটিফিকেশন থেকে বিরতি দিন বা সেশন থামান।")
+                    }) },
                     confirmButton = { TextButton(onClick = {
                         val action = consentAction
                         runCatching {
@@ -120,6 +129,7 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         uiError = null
         when {
+            settings.live && !settings.configured -> editing = true
             !settings.disclosureAccepted -> withConsent("start")
             accessibility != AccessibilityStatus.Connected -> openAccessibility()
             else -> requestMicrophone(true)

@@ -28,6 +28,7 @@ object InstantCommands {
             "(?: (এক|দুই|তিন|চার|পাঁচ|[1-5১-৫])(?: (?:বার|ধাপ|লাইন))?)?",
     )
     private val earlyKinds = setOf("home", "back", "recents", "notifications")
+    private val smallScroll = Regex("(?:একটু|আরেকটু) (নিচে|নীচে|উপরে|ওপরে)(?: স্ক্রল(?: করো| করুন)?| নামাও| ওঠাও| যাও)?")
 
     fun match(raw: String, resolveApp: (String) -> String? = { null }): InstantCommand? {
         if (raw.length > 100 || raw.any { it == '\n' || it == '\r' }) return null
@@ -48,9 +49,12 @@ object InstantCommands {
                 return global("notifications", "নোটিফিকেশন দেখাচ্ছি")
         }
 
-        englishScroll.matchEntire(normalized)?.let { return scroll(it.groupValues[1], it.groups[2]?.value) }
+        smallScroll.matchEntire(normalized)?.let { return scroll(it.groupValues[1], null, 0.15f) }
+        englishScroll.matchEntire(normalized)?.let {
+            return scroll(it.groupValues[1], it.groups[2]?.value, if (normalized.endsWith("line") || normalized.endsWith("lines")) 0.1f else null)
+        }
         bengaliScroll.matchEntire(normalized)?.let {
-            return scroll(it.groups[1]?.value ?: it.groupValues[2], it.groups[3]?.value)
+            return scroll(it.groups[1]?.value ?: it.groupValues[2], it.groups[3]?.value, if (normalized.endsWith("লাইন")) 0.1f else null)
         }
 
         val launch = openApp.matchEntire(text) ?: return null
@@ -63,12 +67,12 @@ object InstantCommands {
     /** Only exact global navigation can skip the final speech result. */
     fun canStartEarly(raw: String): Boolean = match(raw)?.action?.kind in earlyKinds
 
-    private fun scroll(word: String, countWord: String?): InstantCommand {
+    private fun scroll(word: String, countWord: String?, amount: Float? = null): InstantCommand {
         val down = word in setOf("down", "নিচে", "নীচে")
         val direction = if (down) "down" else "up"
         val count = countWord?.let { countWords[it] ?: it.singleOrNull()?.digitToIntOrNull() } ?: 1
         return InstantCommand(
-            DeviceAction("scroll", if (down) "নিচে স্ক্রল করছি" else "উপরে স্ক্রল করছি", direction = direction),
+            DeviceAction("scroll", if (down) "নিচে স্ক্রল করছি" else "উপরে স্ক্রল করছি", direction = direction, scrollAmount = amount),
             count,
         )
     }
