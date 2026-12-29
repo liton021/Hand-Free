@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 
 enum class SessionPhase(val label: String) {
     Connecting("সংযোগ হচ্ছে"),
+    Standby("Hey Jarvis বলুন"),
     Idle("প্রস্তুত"), Listening("শুনছি"), Thinking("পরের ধাপ ভাবছি"), Acting("কাজ করছি"),
     Speaking("উত্তর বলছি"), Confirming("আপনার অনুমতির অপেক্ষায়"), Paused("কথা বলতে আইকনে চাপুন"), Error("সেশন থেমেছে"),
 }
@@ -26,7 +27,12 @@ data class SessionState(
     val utterance: String = "",
     val response: String = "",
     val approvalId: Long? = null,
-)
+) {
+    val canUseScreen: Boolean get() = active && when (phase) {
+        SessionPhase.Standby, SessionPhase.Connecting, SessionPhase.Paused, SessionPhase.Idle, SessionPhase.Error -> false
+        else -> true
+    }
+}
 
 val SessionState.caption: String
     get() = confirmation ?: partial.ifBlank { response }.ifBlank { utterance }

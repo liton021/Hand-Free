@@ -1,0 +1,11 @@
+Offline keyword recognition uses sherpa-onnx 2.0.4, Copyright Xiaomi
+Corporation and sherpa-onnx contributors (Apache License 2.0).
+https://github.com/k2-fsa/sherpa-onnx
+
+The bundled English Zipformer 3.3M GigaSpeech model is the int8 version
+published 2024-01-01 by pkufool (Apache License 2.0). Model files have been
+renamed for packaging. Hand Free supplies its own keyword configuration.
+https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+
+ONNX Runtime is provided under the MIT License by Microsoft Corporation.
+See the accompanying license and third-party notices in this directory.

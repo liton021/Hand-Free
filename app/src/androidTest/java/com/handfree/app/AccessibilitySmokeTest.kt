@@ -107,6 +107,21 @@ class AccessibilitySmokeTest {
         }
     }
 
+    @Test fun standbyAndPauseBlockAllScreenAccess() = runBlocking {
+        val screen = openFixture()
+        val service = HandFreeAccessibilityService.current!!
+        for (phase in listOf(SessionPhase.Standby, SessionPhase.Paused, SessionPhase.Connecting)) {
+            withContext(Dispatchers.Main) {
+                SessionStore.phase(phase)
+                assertTrue(service.capture().availableApps.isEmpty())
+                assertTrue(service.capture().nodes.isEmpty())
+                assertNull(service.resolveLaunchableApp("Settings"))
+                assertFalse(service.act(DeviceAction("home", "test"), screen).success)
+                assertTrue(runCatching { service.captureImage(screen, live = true) }.isFailure)
+            }
+        }
+    }
+
     @Test fun screenshotsMaskPasswordFieldsBeforeLeavingTheDevice() = runBlocking {
         openFixture()
         val snapshot = waitForSnapshot("Test password and OTP fields did not appear") { screen ->

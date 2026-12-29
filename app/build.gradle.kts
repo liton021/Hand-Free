@@ -18,6 +18,9 @@ android {
     }
 
     buildFeatures { compose = true }
+    sourceSets.getByName("main").assets.srcDir("voice-deps/assets")
+    sourceSets.getByName("androidTest").assets.srcDir("voice-deps/test-assets")
+    androidResources { noCompress += "onnx" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -28,10 +31,14 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 dependencies {
+    implementation(files("voice-deps/sherpa-onnx.aar"))
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")

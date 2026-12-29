@@ -33,7 +33,7 @@ class ScreenshotCapture(
 ) {
     suspend fun capture(expected: ScreenSnapshot, live: Boolean = false): ScreenImage {
         if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("Screenshot vision-এর জন্য Android 11 বা নতুন সংস্করণ লাগবে। UI-এর লেখা দিয়ে কাজ করা যাবে।")
-        check(SessionStore.state.value.active) { "সেশন থেমেছে।" }
+        check(SessionStore.state.value.canUseScreen) { "সেশন থেমেছে।" }
         check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "ফোন আনলক করুন।" }
         check(!expected.protectedWindow && expected.packageName !in setOf(service.packageName, "", "unavailable", "locked") &&
             !ActionPolicy.isSystemConsent(expected.packageName) && !ActionPolicy.isCredentialApp(expected.packageName)) {
@@ -45,9 +45,10 @@ class ScreenshotCapture(
         setOverlayVisible(false)
         try {
             delay(100) // Allow the accessibility overlay to leave the composed display.
+            check(SessionStore.state.value.canUseScreen) { "সেশন থেমেছে।" }
             val bitmap = screenshot()
             try {
-                check(SessionStore.state.value.active && observe().sameScreenAs(expected)) { "ছবি নেওয়ার সময় স্ক্রিন বদলেছে। আবার দেখুন।" }
+                check(SessionStore.state.value.canUseScreen && observe().sameScreenAs(expected)) { "ছবি নেওয়ার সময় স্ক্রিন বদলেছে। আবার দেখুন।" }
                 val verifiedMasks = masks + passwordRegions()
                 val image = withContext(Dispatchers.Default) {
                     val paint = Paint().apply { color = Color.BLACK }
@@ -66,7 +67,7 @@ class ScreenshotCapture(
                             width = resized.width, height = resized.height)
                     } finally { if (resized !== bitmap) resized.recycle() }
                 }
-                check(SessionStore.state.value.active) { "সেশন থেমেছে।" }
+                check(SessionStore.state.value.canUseScreen) { "সেশন থেমেছে।" }
                 return image
             } finally { bitmap.recycle() }
         } finally { setOverlayVisible(true) }

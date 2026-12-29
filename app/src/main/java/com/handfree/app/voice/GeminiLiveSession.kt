@@ -54,6 +54,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -82,6 +83,11 @@ class GeminiLiveSession(
     private val memory = LiveMemory()
     private val json = Json { ignoreUnknownKeys = true }
     private val paused = MutableStateFlow(false)
+    private val standby = MutableStateFlow(settings.liveWakeWord)
+    private var detector: WakeDetector? = null
+    private var lastActivity = 0L
+    @Volatile private var wakeAt: Long? = null
+    @Volatile private var micEpoch = 0L
     private data class Playback(val generation: Long, val bytes: ByteArray)
     private val audioQueue = Channel<Playback>(48)
     @Volatile private var audioGeneration = 0L
@@ -142,11 +148,18 @@ class GeminiLiveSession(
     suspend fun run() {
         try {
             SessionStore.phase(SessionPhase.Connecting)
-            withContext(Dispatchers.IO) { prepareAudio() }
+            withContext(Dispatchers.IO) {
+                if (settings.liveWakeWord) {
+                    detector = runCatching { WakeDetector(context.assets) }.getOrNull()
+                        ?: throw ProviderException("ডাক শনাক্ত করার মডেল চালু হয়নি। সেটিংসে Hey Jarvis বন্ধ করে আবার চেষ্টা করুন।")
+                }
+                prepareAudio()
+            }
             val controlJob = scope.launch { collectControls() }
             val playbackJob = scope.launch(Dispatchers.IO) { playbackLoop() }
             val inputJob = scope.launch(Dispatchers.IO) { inputLoop() }
             val screenJob = scope.launch { screenLoop() }
+            val standbyJob = if (settings.liveWakeWord) scope.launch { idleLoop() } else null
             try {
                 connectionLoop()
             } finally {
@@ -154,6 +167,7 @@ class GeminiLiveSession(
                 playbackJob.cancel()
                 inputJob.cancel()
                 screenJob.cancel()
+                standbyJob?.cancel()
             }
         } finally {
             paused.value = true
@@ -165,7 +179,10 @@ class GeminiLiveSession(
             scope.cancel()
             withContext(NonCancellable) { runCatching { scope.coroutineContext[Job]?.join() } }
             approvalOutput?.close()
-            withContext(NonCancellable + Dispatchers.IO) { closeAudio() }
+            withContext(NonCancellable + Dispatchers.IO) {
+                closeAudio()
+                detector?.close()
+            }
             if (announced) SessionStore.event("notice", "Live · কাজের ধাপ $actionCount · ফ্রেম $frameCount · সর্বোচ্চ context $peakContext টোকেন")
         }
     }
@@ -175,9 +192,9 @@ class GeminiLiveSession(
     private suspend fun connectionLoop() {
         var retries = 0
         while (currentCoroutineContext().isActive) {
-            if (paused.value) {
-                SessionStore.phase(SessionPhase.Paused)
-                paused.first { !it }
+            if (paused.value || standby.value) {
+                SessionStore.phase(if (paused.value) SessionPhase.Paused else SessionPhase.Standby)
+                combine(paused, standby) { p, s -> !p && !s }.first { it }
                 if (!currentCoroutineContext().isActive) return
             }
             SessionStore.phase(SessionPhase.Connecting)
@@ -199,7 +216,7 @@ class GeminiLiveSession(
                 delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
                 continue
             }
-            if (paused.value) {
+            if (paused.value || standby.value) {
                 runCatching { connection.close(1000, "paused") }
                 continue
             }
@@ -334,7 +351,7 @@ class GeminiLiveSession(
         try {
             while (currentCoroutineContext().isActive) {
                 val event = if (setupReady) connection.nextEvent() else withTimeoutOrNull(12_000) { connection.nextEvent() }
-                if (paused.value || requestedRestart) return Outcome(closeCode = 1000)
+                if (paused.value || standby.value || requestedRestart) return Outcome(closeCode = 1000)
                 if (event == null) {
                     connection.cancel()
                     return if (setupReady) Outcome(closeCode = 1000, closeReason = "stream ended")
@@ -356,6 +373,7 @@ class GeminiLiveSession(
                             if (paused.value || requestedRestart) return Outcome(closeCode = 1000)
                             check(recording) { "মাইক্রোফোন প্রস্তুত হয়নি। আবার চেষ্টা করুন।" }
                             setupReady = true
+                            lastActivity = SystemClock.elapsedRealtime()
                             canSendRealtime = !paused.value
                             announced = true
                             SessionStore.event("notice", "Gemini Live সংযুক্ত · ${SystemClock.elapsedRealtime() - lastConnectionAt} ms")
@@ -407,6 +425,10 @@ class GeminiLiveSession(
 
     private fun handleServerContent(message: LiveServerMessage) {
         if (!SessionStore.state.value.active || paused.value || requestedRestart) return
+        if (message.voiceActivity != null || message.audio.isNotEmpty() || message.inputTranscription != null ||
+            message.interimInputTranscription != null || message.outputTranscription != null || message.toolCalls.isNotEmpty()) {
+            lastActivity = SystemClock.elapsedRealtime()
+        }
         if (message.interrupted) {
             interruptTask()
             return
@@ -530,6 +552,7 @@ class GeminiLiveSession(
             }
             if (currentCoroutineContext().isActive && control.valid(ticket) && activeConnection === connection &&
                 !paused.value && SessionStore.state.value.active) {
+                lastActivity = SystemClock.elapsedRealtime()
                 SessionStore.phase(SessionPhase.Thinking)
                 if (!connection.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name, result))))) connection.cancel()
             }
@@ -763,8 +786,8 @@ class GeminiLiveSession(
         }
     }
 
-    private fun canShareFrame() = !paused.value && canSendRealtime && !confirmingLocally &&
-        SessionStore.state.value.active && SessionStore.state.value.approvalId == null
+    private fun canShareFrame() = !paused.value && !standby.value && canSendRealtime && !confirmingLocally &&
+        SessionStore.state.value.canUseScreen && SessionStore.state.value.approvalId == null
 
     // ---- Audio input/output ------------------------------------------------------------------
 
@@ -867,7 +890,15 @@ class GeminiLiveSession(
 
     private suspend fun inputLoop() {
         val buffer = ByteArray(1_280) // 40 ms of 16 kHz, 16-bit mono PCM.
+        val pending = ArrayDeque<ByteArray>()
+        var epoch = micEpoch
+        var failures = 0
         while (currentCoroutineContext().isActive) {
+            if (epoch != micEpoch) {
+                epoch = micEpoch
+                pending.clear()
+                detector?.reset()
+            }
             if (!recording || paused.value || confirmingLocally) {
                 delay(40)
                 continue
@@ -882,11 +913,54 @@ class GeminiLiveSession(
             } catch (_: Exception) {
                 -1
             }
+            if (epoch != micEpoch || paused.value || confirmingLocally || !SessionStore.state.value.active) continue
             if (read <= 0) {
+                if (++failures >= 15) {
+                    withContext(Dispatchers.Main.immediate) {
+                        SessionStore.failure("মাইক্রোফোন থেকে শব্দ পাওয়া যাচ্ছে না। আবার সেশন চালু করুন।")
+                        onStop()
+                    }
+                    return
+                }
                 delay(20)
                 continue
             }
+            failures = 0
+            if (standby.value) {
+                if (detector?.heardCall(buffer, read) == true) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (standby.value && !paused.value && SessionStore.state.value.active && epoch == micEpoch) {
+                            wakeAt = SystemClock.elapsedRealtime()
+                            SessionStore.phase(SessionPhase.Connecting)
+                            standby.value = false
+                        }
+                    }
+                }
+                continue
+            }
             val connection = activeConnection
+            val wakeTime = wakeAt
+            if (wakeTime != null) {
+                if (SystemClock.elapsedRealtime() - wakeTime > 4_000L || pending.size >= 100) {
+                    pending.clear()
+                    wakeAt = null
+                    withContext(Dispatchers.Main.immediate) {
+                        if (epoch == micEpoch) SessionStore.event("notice", "সংযোগে দেরি হয়েছে। ‘শুনছি’ দেখলে আবার বলুন।")
+                    }
+                } else if (connection == null || !canSendRealtime) {
+                    // Only post-wake samples enter this short, in-memory queue.
+                    pending.addLast(buffer.copyOf(read))
+                    continue
+                } else {
+                    wakeAt = null
+                    while (pending.isNotEmpty() && epoch == micEpoch && canSendRealtime && connection === activeConnection &&
+                        !paused.value && !standby.value && !confirmingLocally && SessionStore.state.value.active) {
+                        if (!connection.send(LiveProtocol.realtimeAudio(pending.removeFirst()))) break
+                    }
+                    pending.clear()
+                }
+            }
+            if (epoch != micEpoch || standby.value) continue
             if (connection == null || !canSendRealtime || paused.value || confirmingLocally || !SessionStore.state.value.active) continue
             if (connection.queueSize() > MAX_AUDIO_QUEUE_BYTES || !connection.send(LiveProtocol.realtimeAudio(buffer.copyOf(read)))) {
                 // Sending the end of a sentence with the middle cut out could reverse a command.
@@ -949,10 +1023,29 @@ class GeminiLiveSession(
         }
     }
 
+    private suspend fun idleLoop() {
+        while (currentCoroutineContext().isActive) {
+            delay(500)
+            if (paused.value || standby.value || !canSendRealtime || confirmingLocally || activeToolJob?.isActive == true) continue
+            if (SystemClock.elapsedRealtime() - lastActivity < 30_000L) continue
+            canSendRealtime = false
+            wakeAt = null
+            micEpoch++
+            standby.value = true
+            requestedRestart = true
+            forceFresh = true
+            interruptTask()
+            activeConnection?.cancel()
+            SessionStore.phase(SessionPhase.Standby)
+        }
+    }
+
     private fun pauseSession() {
         if (paused.value) return
         paused.value = true
         canSendRealtime = false
+        wakeAt = null
+        micEpoch++
         interruptTask()
         SessionStore.phase(SessionPhase.Paused)
         scope.launch(Dispatchers.IO) { stopRecording() }
@@ -977,7 +1070,7 @@ class GeminiLiveSession(
         interruptPlayback()
         SessionStore.cancelApproval()
         SessionStore.clearResponse()
-        if (!paused.value && SessionStore.state.value.active) SessionStore.phase(SessionPhase.Listening)
+        if (!paused.value && !standby.value && SessionStore.state.value.active) SessionStore.phase(SessionPhase.Listening)
     }
 
     private fun listenAgain() {
@@ -987,9 +1080,12 @@ class GeminiLiveSession(
         interruptTask()
         forceFresh = true
         canSendRealtime = false
+        wakeAt = null
+        micEpoch++
         requestedRestart = true
         SessionStore.phase(SessionPhase.Connecting)
         if (!wasPaused) activeConnection?.cancel()
+        standby.value = false
         paused.value = false
     }
 
@@ -1018,7 +1114,7 @@ class GeminiLiveSession(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
-        private const val MAX_AUDIO_QUEUE_BYTES = 256 * 1024L
+        private const val MAX_AUDIO_QUEUE_BYTES = 768 * 1024L
         private const val MAX_TOOL_RESULT = 12_000
         private const val MAX_SCREEN_RESULT = 28_000
         private const val OBSERVATION_MAX_AGE_MS = 15_000L

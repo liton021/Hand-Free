@@ -154,6 +154,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 }
                 Text(if (draft.liveSpeakReplies) "উত্তর সরাসরি Gemini-এর কণ্ঠে শুনবেন।" else "উত্তর শুধু স্ক্রিনে দেখাবে। অনুমতি চাইলে ফোনের কণ্ঠ শোনা যেতে পারে।",
                     color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
+                SettingSwitch("Hey Jarvis বলে ডাকুন", "সেশন চালু করার পর ফোনেই ডাক শুনবে। ডাক শুনলে Google-এ সংযোগ হবে। ৩০ সেকেন্ড কাজ না থাকলে আবার অপেক্ষায় ফিরবে। মাইক চালু থাকায় ব্যাটারি খরচ বাড়তে পারে।",
+                    draft.liveWakeWord, "live-wake") { draft = draft.copy(liveWakeWord = it) }
                 SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
                     "Android 11+ এ সেকেন্ডে সর্বোচ্চ একটি ছবি। পাসওয়ার্ডের অংশ ঢেকে দেওয়া হয়। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।",
                     draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
@@ -194,7 +196,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     liveError != null -> error = liveError
                     invalid != null -> { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
                     else -> error = onSave(draft.copy(disclosureAccepted = settings.disclosureAccepted &&
-                        settings.voiceEngine == draft.voiceEngine && (!draft.live || settings.liveScreenFrames == draft.liveScreenFrames)))
+                        settings.voiceEngine == draft.voiceEngine && (!draft.live || (settings.liveScreenFrames == draft.liveScreenFrames &&
+                        settings.liveWakeWord == draft.liveWakeWord))))
                 }
             }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
                 Text(if (draft.live) "Live সেটিংস সেভ করুন" else "সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
@@ -204,12 +207,12 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
 }
 
 @Composable
-private fun SettingSwitch(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingSwitch(title: String, detail: String, checked: Boolean, tag: String = "", onChange: (Boolean) -> Unit) {
     Row {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontWeight = FontWeight.Medium)
             Text(detail, color = Slate, fontSize = 13.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 4.dp))
         }
-        Switch(checked, onChange)
+        Switch(checked, onChange, modifier = if (tag.isBlank()) Modifier else Modifier.testTag(tag))
     }
 }

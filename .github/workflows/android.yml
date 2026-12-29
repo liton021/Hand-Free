@@ -31,6 +31,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Android 17 platform
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
+      - name: Verify and package the offline wake model
+        run: bash .github/scripts/prepare-wake.sh
       - name: Unit tests, Android lint, APK and UI test compilation
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
       - name: Prepare installable APK

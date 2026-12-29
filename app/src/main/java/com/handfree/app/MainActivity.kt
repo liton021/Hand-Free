@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     text = { Text(buildString {
                         append("সক্রিয় সেশনে Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে, ট্যাপ করবে, লিখবে ও স্ক্রল করবে।\n\n")
                         if (settings.live) {
+                            if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ডাক শুনলে বা ‘আবার শুনুন’ চাপলে Live চালু হবে। ভুল ডাকেও চালু হতে পারে।\n\n")
                             append("মাইকের সরাসরি অডিও, প্রয়োজনীয় স্ক্রিনের লেখা, বাটন ও অ্যাপের নাম Google Gemini Live-এ যাবে। ")
                             append(if (settings.liveScreenFrames) "স্ক্রিনের ছবিও যাবে (সেকেন্ডে সর্বোচ্চ একটি)।" else "স্ক্রিনের ছবি পাঠানো বন্ধ আছে।")
                         } else {

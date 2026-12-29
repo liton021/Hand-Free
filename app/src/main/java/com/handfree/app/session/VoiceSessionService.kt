@@ -329,7 +329,7 @@ class VoiceSessionService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Hand Free · ${state.phase.label}")
-            .setVisibility(android.app.Notification.VISIBILITY_SECRET)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentText("ভাসমান আইকনে বিস্তারিত দেখুন বা এখান থেকে সেশন থামান।")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(R.drawable.ic_notification, "আবার শুনুন", control(LISTEN, 2))

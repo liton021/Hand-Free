@@ -69,7 +69,6 @@ class HandFreeAccessibilityService : AccessibilityService() {
         overlayJob?.cancel()
         current = this
         connection.value = true
-        refreshApps()
         overlay = FloatingAssistant(this)
         overlayJob = scope.launch {
             // A failing overlay is cosmetic; it must never take down the
@@ -82,7 +81,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     // running agent replace a blind settle delay with a short event wait.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
-            if (SessionStore.state.value.active && event != null && event.packageName?.toString() != packageName) {
+            if (SessionStore.state.value.canUseScreen && event != null && event.packageName?.toString() != packageName) {
                 screenChanges.trySend(Unit)
             }
         } catch (_: Exception) {
@@ -135,7 +134,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     }
 
     fun resolveLaunchableApp(label: String): String? {
-        if (!SessionStore.state.value.active) return null
+        if (!SessionStore.state.value.canUseScreen) return null
         fun find(): String? = apps.entries.filter { it.value.trim().equals(label, ignoreCase = true) }
             .singleOrNull()?.key
         return find() ?: run {
@@ -167,12 +166,13 @@ class HandFreeAccessibilityService : AccessibilityService() {
         // Never throw from a device read: the agent treats a failed observation
         // as a step failure and retries, but an exception here would surface as
         // a generic session error.
-        if (!SessionStore.state.value.active) {
-            return ScreenSnapshot("unavailable", emptyList(), appList, "No active session. Start Hand Free first.")
+        if (!SessionStore.state.value.canUseScreen) {
+            return ScreenSnapshot("unavailable", emptyList(), note = "No active screen session.")
         }
         if (displayUnavailable()) {
             return ScreenSnapshot("locked", emptyList(), note = "Device is locked. Ask the user to unlock it manually.")
         }
+        if (apps.isEmpty()) refreshApps()
         val root = rootInActiveWindow
             ?: return ScreenSnapshot("unavailable", emptyList(), appList, "No readable window. Try wait, home or launch_app; do not invent targets.")
         try {
@@ -249,8 +249,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     suspend fun act(action: DeviceAction, observed: ScreenSnapshot? = null, approval: ActionApproval? = null): ActionResult {
         currentCoroutineContext().ensureActive()
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
-        if (SessionStore.state.value.phase == SessionPhase.Paused) return ActionResult(false, "Session paused.")
+        if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Screen controls inactive.")
         action.validationError()?.let { return ActionResult(false, it) }
         if (displayUnavailable()) return ActionResult(false, "Device is locked or the display is off.")
         if (!action.usesScreen) {
@@ -522,7 +521,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     /** Global system navigation does not need a full UI-tree read first. */
     fun performGlobal(action: DeviceAction): ActionResult {
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
+        if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Session stopped.")
         if (!isAccessibilityEnabled()) return ActionResult(false,
             "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
         action.validationError()?.let { return ActionResult(false, it) }
@@ -539,7 +538,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     /** Launching a launchable package is validated by package name, not a screen node. */
     fun performLaunch(action: DeviceAction): ActionResult {
-        if (!SessionStore.state.value.active) return ActionResult(false, "Session stopped.")
+        if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Session stopped.")
+        if (apps.isEmpty()) refreshApps()
         if (!isAccessibilityEnabled()) return ActionResult(false,
             "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
         action.validationError()?.let { return ActionResult(false, it) }
@@ -577,7 +577,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean {
         currentCoroutineContext().ensureActive()
-        if (!SessionStore.state.value.active || displayUnavailable()) return false
+        if (!SessionStore.state.value.canUseScreen || displayUnavailable()) return false
         overlay.setVisible(false)
         return try {
             // Android has already accepted the stroke; wait for its callback even if the turn is cancelled.

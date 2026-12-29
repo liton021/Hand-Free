@@ -102,6 +102,7 @@ fun HomeScreen(
                     Text(if (session.active) "সেশন থামান" else "কথা শুরু করুন", fontSize = 18.sp)
                 }
                 Text(when {
+                    session.phase == SessionPhase.Standby -> "ফোনেই ডাক শুনছি · Google সংযোগ বন্ধ"
                     session.active -> "অন্য অ্যাপেও থামান কন্ট্রোল থাকবে"
                     settings.live && !settings.configured -> "শুরু করতে Gemini Live-এর Google API key দিন"
                     settings.live -> if (settings.liveSpeakReplies) "Gemini Live · কণ্ঠে উত্তর" else "Gemini Live · শুধু কাজ"
@@ -133,11 +134,13 @@ fun HomeScreen(
                 val caption = session.caption
                 Text(when {
                     session.confirmation != null -> "নিচে কাজটি যাচাই করে অনুমতি দিন বা বাতিল করুন।"
+                    session.phase == SessionPhase.Standby -> "ডাক দিলে Live চালু হবে। চাইলে ‘আবার শুনুন’ চাপুন।"
                     caption.isNotBlank() -> caption
                     session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
                     session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"
                     session.phase == SessionPhase.Speaking -> session.utterance
                     session.active -> "${session.phase.label}…"
+                    settings.live && settings.liveWakeWord -> "সেশন চালু করে বলুন, “Hey Jarvis”"
                     else -> "যেমন: “সেটিংস খোলো, ব্যাটারি খুঁজে দাও”"
                 }, color = if (session.confirmation != null || caption.isNotBlank()) Ink else Slate, fontSize = 16.sp, lineHeight = 25.sp,
                     modifier = Modifier.padding(bottom = 24.dp))

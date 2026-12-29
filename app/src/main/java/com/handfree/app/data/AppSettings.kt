@@ -89,6 +89,7 @@ data class AppSettings(
     val liveKey: String? = null,
     val liveVoice: String? = null,
     val liveSpeakReplies: Boolean = false,
+    val liveWakeWord: Boolean = false,
     val liveContextTokens: Int = 65_000,
     val liveSummaryTokens: Int = 8_000,
     val liveScreenFrames: Boolean = true,
