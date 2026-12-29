@@ -37,11 +37,22 @@ internal class GoogleHttp(private val token: String) : GoogleApi {
             .method(method, body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         val call = http.newCall(request)
         currentCoroutineContext().ensureActive()
-        call.execute().use { response ->
-            check(response.isSuccessful)
-            val source = checkNotNull(response.body).source()
-            check(!source.request(1_048_577L))
-            Json.parseToJsonElement(source.readUtf8()).jsonObject
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val result = runCatching { response.use {
+                        check(it.isSuccessful)
+                        val source = checkNotNull(it.body).source()
+                        check(!source.request(1_048_577L))
+                        Json.parseToJsonElement(source.readUtf8()).jsonObject
+                    } }
+                    if (continuation.isActive) continuation.resumeWith(result)
+                }
+            })
         }
     }
 
@@ -243,7 +254,10 @@ internal class Workspace(
                 "Verified Gmail draft id=$newId. No email sent."
             }
             "send_draft" -> {
-                val sent = write("POST", "$DRAFTS/send", buildJsonObject { put("id", id) })
+                val sent = write("POST", "$DRAFTS/send", buildJsonObject {
+                    put("id", id)
+                    putJsonObject("message") { put("raw", mail(recipient, title, text)) }
+                })
                 check(JsonPrimitive("SENT") in sent.getValue("labelIds").jsonArray)
                 "Sent message id=${checkedId(sent.field("id"))}"
             }
@@ -267,7 +281,26 @@ internal class Workspace(
         val decoder = Base64.getUrlDecoder()
         val original = decoder.decode(raw).toString(Charsets.UTF_8)
         val actual = decoder.decode(message.field("raw")).toString(Charsets.UTF_8).trimEnd('\r', '\n')
-        check(actual == original)
+        // Allow Gmail's transport headers and line folding, not new recipients or attachments.
+        fun parts(source: String): Pair<Map<String, String>, String> {
+            val normal = source.replace("\r\n", "\n")
+            check("\n\n" in normal)
+            val fields = linkedMapOf<String, String>()
+            normal.substringBefore("\n\n").replace(Regex("\n[ \\t]+"), " ").lines().forEach { line ->
+                check(':' in line)
+                val name = line.substringBefore(':').trim().lowercase()
+                if (name in setOf("date", "message-id", "received", "return-path") || name.startsWith("x-")) return@forEach
+                val value = line.substringAfter(':').trim()
+                if (name == "from") {
+                    check(value == account || value.substringAfter('<', "").substringBefore('>') == account)
+                    return@forEach
+                }
+                check(name !in fields)
+                fields[name] = value
+            }
+            return fields to normal.substringAfter("\n\n").replace("\n", "")
+        }
+        check(parts(actual) == parts(original))
     }
 
     private fun mail(to: String, title: String, text: String): String {

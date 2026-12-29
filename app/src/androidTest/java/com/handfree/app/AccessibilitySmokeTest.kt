@@ -511,6 +511,113 @@ class AccessibilitySmokeTest {
         Unit
     }
 
+    @Test fun localSoundCancelsAWaitButCannotStartAnotherAction() = runBlocking {
+        precisionFixture()
+        val peer = SimulatedLive(instrumentation.context.assets)
+        peer.allowWake.complete(Unit)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false),
+                AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
+        }
+        try {
+            withTimeout(12_000) {
+                peer.setup.await(); peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                peer.speech("START"); peer.transcript("wait"); peer.speech("END")
+                peer.call("waiting", "perform_action", """{"kind":"wait","wait_ms":5000,"description":"waiting"}""")
+                SessionStore.state.first { it.phase == SessionPhase.Acting }
+                val pcm = ByteArray(1280)
+                repeat(640) { i ->
+                    val sample = if ((i / 40) % 2 == 0) 6000 else -6000
+                    pcm[2*i] = sample.toByte(); pcm[2*i+1] = (sample shr 8).toByte()
+                }
+                val at = SystemClock.elapsedRealtime()
+                repeat(3) { peer.input(pcm) }
+                SessionStore.state.first { it.phase == SessionPhase.Listening }
+                assertTrue("Local hint took too long", SystemClock.elapsedRealtime() - at < 2000)
+                peer.call("sound-only", "perform_action", """{"kind":"home","description":"must not run"}""")
+                assertTrue(peer.result("sound-only").contains("Cancelled"))
+                peer.transcript("delayed transcript")
+                peer.call("delayed", "get_screen")
+                assertTrue(peer.result("delayed").contains("Cancelled"))
+                peer.speech("START"); peer.transcript("show screen"); peer.speech("END")
+                peer.call("fresh", "get_screen")
+                assertTrue(peer.result("fresh").contains("Precision canvas"))
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun privateToolsDisableTheAccessibilityGateUntilAnotherInstruction() = runBlocking {
+        val before = precisionFixture()
+        val store = SettingsStore(context)
+        val original = store.library()
+        val peer = SimulatedLive(instrumentation.context.assets)
+        peer.allowWake.complete(Unit)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true),
+                AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
+        }
+        try {
+            withTimeout(15_000) {
+                peer.setup.await(); peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                peer.speech("START"); peer.transcript("মনে রাখো"); peer.speech("END")
+                peer.call("save", "library", """{"operation":"remember","name":"fixture-color","value":"নীল"}""")
+                val prompt = SessionStore.state.first { it.approvalId != null }.approvalId!!
+                withContext(Dispatchers.Main) {
+                    val service = HandFreeAccessibilityService.current!!
+                    assertTrue(service.capture().nodes.isEmpty())
+                    assertFalse(service.act(DeviceAction("home","blocked"), before).success)
+                    SessionStore.resolveApproval(prompt,true)
+                }
+                assertEquals("Saved locally.",peer.result("save"))
+                assertEquals("নীল",store.library().notes["fixture-color"])
+                peer.call("leak", "get_screen")
+                assertTrue(peer.result("leak").contains("suspended"))
+                assertTrue(capture().nodes.isEmpty())
+                peer.speech("START"); peer.transcript("show canvas"); peer.speech("END")
+                peer.call("safe", "get_screen")
+                assertTrue(peer.result("safe").contains("Precision canvas"))
+                peer.receive("""{"serverContent":{"turnComplete":true}}""")
+                peer.call("after-complete", "perform_action", """{"kind":"home","description":"late"}""")
+                assertTrue(peer.result("after-complete").contains("Rejected"))
+            }
+        } finally { job.cancelAndJoin(); store.updateLibrary { original } }
+        Unit
+    }
+
+    @Test fun goAwayWaitsForProcessingButExpiredResumptionStartsFresh() = runBlocking {
+        precisionFixture()
+        val peers = List(3) { SimulatedLive(instrumentation.context.assets) }
+        peers.first().allowWake.complete(Unit)
+        var connections = 0
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false),
+                AccessibilityDevice(), SessionStore::finish, connect = { _, _ -> peers[connections++].open() }, pcmSource = peers.first()::read).run()
+        }
+        try {
+            withTimeout(15_000) {
+                val first = peers[0]
+                first.setup.await(); first.receive("""{"setupComplete":{}}"""); first.audio.await()
+                first.receive("""{"sessionResumptionUpdate":{"newHandle":"resume-test","resumable":true}}""")
+                first.receive("""{"serverContent":{"outputTranscription":{"text":"working"},"turnComplete":true,"interactionStatus":"IN_PROGRESS"},"goAway":{"timeLeft":"0.5s"}}""")
+                val second = peers[1]
+                assertTrue(second.setup.await().contains("resume-test"))
+                assertTrue(first.closed.isCompleted)
+                assertEquals(2,connections)
+                second.receive("""{"error":{"status":"INVALID_ARGUMENT"}}""")
+                val third = peers[2]
+                assertFalse(third.setup.await().contains("resume-test"))
+                third.receive("""{"setupComplete":{}}"""); third.audio.await()
+                third.call("old", "perform_action", """{"kind":"home","description":"old"}""")
+                assertTrue(third.result("old").contains("Rejected"))
+                assertEquals(3,connections)
+                SessionStore.requestPause()
+                third.closed.await()
+                SessionStore.state.first { it.phase == SessionPhase.Paused }
+                assertTrue(capture().nodes.isEmpty())
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
     private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {
         fun walk(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
             val label = if (byDescription) node.contentDescription?.toString().orEmpty() else node.text?.toString().orEmpty()

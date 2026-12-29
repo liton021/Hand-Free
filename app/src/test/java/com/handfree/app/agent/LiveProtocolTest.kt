@@ -107,6 +107,7 @@ class LiveProtocolTest {
         assertNotNull(error)
         assertTrue(error!!.contains("RESOURCE_EXHAUSTED"))
         assertFalse(error.contains("secret provider detail"))
+        assertFalse(LiveProtocol.parse("""{"error":{"status":"untrusted-private-text"}}""").error!!.contains("untrusted-private-text"))
         assertTrue(runCatching { LiveProtocol.parse("not json") }.isFailure)
     }
 

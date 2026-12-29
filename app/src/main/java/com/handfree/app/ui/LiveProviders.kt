@@ -31,7 +31,7 @@ fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
         fun edit(next: LiveRoute) = update(next.copy(authorized = false, tested = false))
         HorizontalDivider()
         Text("${i + 1}. ${item.host.ifBlank { "নতুন সংযোগ" }}", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(item.endpoint, { edit(item.copy(endpoint = it.trim())) }, label = { Text("HTTPS base URL / পূর্ণ WSS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("route-url-$i"))
+        OutlinedTextField(item.endpoint, { edit(item.copy(endpoint = it.trim(), key = "")) }, label = { Text("HTTPS base URL / পূর্ণ WSS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("route-url-$i"))
         OutlinedTextField(item.model, { edit(item.copy(model = it.trim())) }, label = { Text("Live model ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(item.key, { edit(item.copy(key = it.trim())) }, label = { Text("এই সেবার API key") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password), modifier = Modifier.fillMaxWidth().testTag("route-key-$i"))

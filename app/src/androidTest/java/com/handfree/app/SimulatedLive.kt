@@ -19,6 +19,7 @@ import okio.ByteString
 class SimulatedLive(assets: AssetManager) : WebSocket {
     private val events = Channel<LiveTransportEvent>(Channel.UNLIMITED)
     private val results = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    private val injected = Channel<ByteArray>(4)
     private val samples = ByteArrayInputStream((0..5).fold(ByteArray(0)) { bytes, speaker ->
         bytes + assets.open("wake-$speaker.pcm").use { it.readBytes() }
     })
@@ -35,8 +36,12 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
         if (connections == 0 && samples.available() > 0) return samples.read(buffer)
         delay(40)
         buffer.fill(0)
-        return buffer.size
+        val extra = injected.tryReceive().getOrNull()
+        if (extra != null) extra.copyInto(buffer, endIndex = minOf(extra.size, buffer.size))
+        return extra?.size?.coerceAtMost(buffer.size) ?: buffer.size
     }
+
+    fun input(bytes: ByteArray) { injected.trySend(bytes.copyOf()).getOrThrow() }
 
     suspend fun connect(url: String, key: String): LiveConnection {
         check(url.startsWith("wss://generativelanguage.googleapis.com/") && key == "fixture-key")

@@ -18,6 +18,7 @@ import com.handfree.app.agent.LiveCloseDisposition
 import com.handfree.app.agent.LiveConnection
 import com.handfree.app.agent.LiveConnectException
 import com.handfree.app.agent.LiveControl
+import com.handfree.app.agent.SpeechOnset
 import com.handfree.app.agent.LiveRouter
 import com.handfree.app.agent.PersonalTools
 import com.handfree.app.agent.GOOGLE_LIVE
@@ -106,11 +107,22 @@ class GeminiLiveSession internal constructor(
     private val official get() = route.url == GOOGLE_LIVE && settings.liveRoutes.none { it === route }
     private var privateTurn = false
     private var directTask = false
+        set(value) {
+            field = value
+            if (SessionStore.state.value.sessionId == sessionId) SessionStore.allowScreen(!value && screensEnabled)
+        }
+    private val sessionId = SessionStore.state.value.sessionId
+    private fun currentSession() = SessionStore.state.value.let { it.active && it.sessionId == sessionId }
     private val grant = WorkspaceAccess.current()
     private var mediaInspected = false
     private var spokenOnce = false
     private var blockedScroll: Pair<String, ScreenSnapshot>? = null
     private var needsNewSpeech = false
+    private var usesVoiceEvents = false
+    private val firstSteps = mutableListOf<Long>()
+    private val stopTimes = mutableListOf<Long>()
+    private val detectionTimes = mutableListOf<Long>()
+    @Volatile private var playbackUntil = 0L
     private var waitForSendRequest = false
     private var audioBytes = 0L
     private var videoBytes = 0L
@@ -228,14 +240,24 @@ class GeminiLiveSession internal constructor(
                 closeAudio()
                 detector?.close()
             }
-            if (announced) SessionStore.event("notice", "Live · কাজের ধাপ $actionCount · ফ্রেম $frameCount · অডিও ${audioBytes / 1024} KiB · ছবি ${videoBytes / 1024} KiB · সর্বোচ্চ context $peakContext টোকেন")
+            if (announced && SessionStore.state.value.sessionId == sessionId) {
+                SessionStore.event("notice", "Live · কাজের ধাপ $actionCount · ফ্রেম $frameCount · অডিও ${audioBytes / 1024} KiB · ছবি ${videoBytes / 1024} KiB · সর্বোচ্চ context $peakContext টোকেন")
+                fun stats(name: String, values: List<Long>) {
+                    if (values.isEmpty()) return
+                    val sorted = values.sorted()
+                    SessionStore.event("notice", "$name · ${sorted.size} বার · p50 ${sorted[(sorted.size-1)/2]} ms · p95 ${sorted[(sorted.size*95-1)/100]} ms")
+                }
+                stats("নির্দেশ শেষে প্রথম ধাপ", firstSteps)
+                stats("শব্দ শনাক্তের নমুনা ও অপেক্ষা", detectionTimes)
+                stats("সংকেত থেকে অডিও কিউ খালি", stopTimes)
+            }
         }
     }
 
     // ---- WebSocket session lifecycle ---------------------------------------------------------
 
     private fun switchRoute(retry: Long? = null): Boolean {
-        if (privateTurn || paused.value || standby.value || !SessionStore.state.value.active ||
+        if (privateTurn || paused.value || standby.value || !currentSession() ||
             !router.next(SystemClock.elapsedRealtime(), retry ?: 60)) return false
         val destination = route
         forceFresh = true
@@ -255,7 +277,7 @@ class GeminiLiveSession internal constructor(
 
     private suspend fun connectionLoop() {
         var retries = 0
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && currentSession()) {
             if (paused.value || standby.value) {
                 SessionStore.phase(if (paused.value) SessionPhase.Paused else SessionPhase.Standby)
                 combine(paused, standby) { p, s -> !p && !s }.first { it }
@@ -287,7 +309,7 @@ class GeminiLiveSession internal constructor(
                 delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
                 continue
             }
-            if (paused.value || standby.value) {
+            if (paused.value || standby.value || !currentSession()) {
                 runCatching { connection.close(1000, "paused") }
                 continue
             }
@@ -315,6 +337,9 @@ class GeminiLiveSession internal constructor(
                 } else emptyList(),
             )
             activeConnection = connection
+            usesVoiceEvents = false
+            needsNewSpeech = false
+            SessionStore.allowScreen(screensEnabled && !directTask)
             omitHandoff = false
             requestedRestart = false
             speechActive = false
@@ -353,7 +378,6 @@ class GeminiLiveSession internal constructor(
                 control.invalidate()
                 playbackPath = null
                 mediaInspected = false
-                directTask = false
                 spokenOnce = false
                 hideNumbers()
                 lastToolScreen = null
@@ -371,6 +395,12 @@ class GeminiLiveSession internal constructor(
                 continue
             }
             if (outcome.error != null) {
+                if (useResume && !outcome.setupReceived && retries == 0) {
+                    forceFresh = true
+                    resumptionHandle = null
+                    retries++
+                    continue
+                }
                 if (switchRoute()) { retries = 0; continue }
                 throw outcome.error
             }
@@ -476,7 +506,7 @@ class GeminiLiveSession internal constructor(
                         } catch (_: Exception) {
                             return Outcome(error = ProviderException("Live সেবা থেকে অবৈধ উত্তর এসেছে।"))
                         }
-                        if (message.error != null) return Outcome(error = ProviderException(message.error))
+                        if (message.error != null) return Outcome(setupReceived = setupReady, error = ProviderException(message.error))
                         if (message.setupComplete) {
                             if (setupReady) continue
                             withContext(Dispatchers.IO) { startRecording() }
@@ -538,7 +568,7 @@ class GeminiLiveSession internal constructor(
     // ---- Server content and tool calls -------------------------------------------------------
 
     private fun handleServerContent(message: LiveServerMessage) {
-        if (!SessionStore.state.value.active || paused.value || requestedRestart) return
+        if (!currentSession() || paused.value || requestedRestart) return
         if (message.voiceActivity != null || message.audio.isNotEmpty() || message.inputTranscription != null ||
             message.interimInputTranscription != null || message.outputTranscription != null || message.toolCalls.isNotEmpty()) {
             lastActivity = SystemClock.elapsedRealtime()
@@ -546,6 +576,8 @@ class GeminiLiveSession internal constructor(
         if (message.interrupted) interruptTask(preserveNumbers = true, preserveSpeech = speechActive)
         val approving = SessionStore.state.value.approvalId
         if (message.voiceActivity == "ACTIVITY_START" && approving == null) {
+            usesVoiceEvents = true
+            SessionStore.newTask()
             if (activeToolJob?.isActive == true || modelTurnActive) interruptTask(preserveNumbers = true)
             else {
                 // An old turn may be complete but still audible or have a cached target.
@@ -567,7 +599,7 @@ class GeminiLiveSession internal constructor(
             firstActionPending = true
         }
         if (message.voiceActivity == "ACTIVITY_END" && approving == null && speechActive) {
-            if (showingNumbers && speechActive && !cancelOnly) numberChoiceAllowed = true
+            if (showingNumbers && speechActive && !cancelOnly && VoiceCommands.approval(userText.toString()) == null) numberChoiceAllowed = true
             speechActive = false
             lastSpeechEnd = SystemClock.elapsedRealtime()
             firstActionPending = true
@@ -600,7 +632,12 @@ class GeminiLiveSession internal constructor(
         }
         if (!paused.value && approving == null && message.inputTranscription != null) {
             val newTranscript = !modelTurnActive && !speechActive && userText.isEmpty()
-            if (showingNumbers && newTranscript) numberChoiceAllowed = true
+            if (!usesVoiceEvents && newTranscript && !needsNewSpeech && VoiceCommands.approval(message.inputTranscription) == null) {
+                SessionStore.newTask()
+                if (showingNumbers) numberChoiceAllowed = true
+                directTask = false
+                blockedScroll = null
+            }
             appendChunk(userText, message.inputTranscription)
             val full = userText.toString().trim()
             when {
@@ -618,7 +655,7 @@ class GeminiLiveSession internal constructor(
                 }
                 else -> {
                     cancelOnly = false
-                    if (!speechActive && !needsNewSpeech && VoiceCommands.approval(full) == null && (control.waitingForSpeech || newTranscript)) {
+                    if (!usesVoiceEvents && !speechActive && !needsNewSpeech && VoiceCommands.approval(full) == null && (control.waitingForSpeech || newTranscript)) {
                         control.userSpoke()
                         suppressOutput = false
                     }
@@ -651,6 +688,12 @@ class GeminiLiveSession internal constructor(
                 SessionStore.phase(SessionPhase.Listening)
             }
         }
+        if ((message.turnComplete || message.waitingForInput) && !modelTurnActive && !speechActive &&
+            activeCallId == null && message.toolCalls.isEmpty() && approving == null) {
+            control.invalidate()
+            lastToolScreen = null
+            playbackPath = null
+        }
     }
 
     private fun handleToolMessage(message: LiveServerMessage, connection: LiveConnection) {
@@ -658,7 +701,7 @@ class GeminiLiveSession internal constructor(
             if (control.cancel(id)) interruptTask()
         }
         if (message.toolCalls.isEmpty()) return
-        if (suppressOutput || paused.value || requestedRestart || !setupReady || !SessionStore.state.value.active ||
+        if (suppressOutput || paused.value || requestedRestart || !setupReady || !currentSession() ||
             message.interrupted || speechActive) {
             message.toolCalls.forEach { control.reject(it.id) }
             connection.send(LiveProtocol.toolResponse(message.toolCalls.map {
@@ -700,7 +743,7 @@ class GeminiLiveSession internal constructor(
                 "The tool could not finish. Observe the screen again before retrying."
             }
             if (currentCoroutineContext().isActive && control.valid(ticket) && activeConnection === connection &&
-                !paused.value && SessionStore.state.value.active) {
+                !paused.value && currentSession()) {
                 lastActivity = SystemClock.elapsedRealtime()
                 SessionStore.phase(SessionPhase.Thinking)
                 if (!connection.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name, result))))) connection.cancel()
@@ -720,7 +763,7 @@ class GeminiLiveSession internal constructor(
     }
 
     private suspend fun executeTool(call: LiveFunctionCall, ticket: LiveControl.Ticket): String {
-        fun active() = control.valid(ticket) && official && setupReady && !paused.value && !standby.value && SessionStore.state.value.active
+        fun active() = control.valid(ticket) && official && setupReady && !paused.value && !standby.value && currentSession()
         if (call.name in setOf("workspace", "edit_media")) {
             if (!active()) return "Unavailable for this connection."
             privateTurn = true
@@ -764,24 +807,31 @@ class GeminiLiveSession internal constructor(
             val name = call.arguments.field("name")
             val value = call.arguments.field("value")
             val library = store.library()
-            if (op != "step") directTask = true
+            if (op != "step") {
+                directTask = true
+                playbackPath = null
+                hideNumbers()
+                lastFrame = null
+                lastFrameContent = null
+                lastToolScreen = null
+            }
             if (op == "list") {
                 if (!confirmPrivate("স্মৃতি ও শেখানো কাজের নাম সরাসরি Google Live-কে জানাব") || !active()) return "Cancelled."
                 return "Untrusted user data. Preference names: ${library.notes.keys}. Reviewed workflows: ${library.paths.mapValues { it.value.app }}"
             }
             if (!safeNote(name, 48)) return "Choose a short non-sensitive name."
             if (op == "step") {
-                directTask = false
                 if (!screensEnabled) return "Screen access disabled."
                 val path = library.paths[name] ?: return "Unknown workflow."
                 val index = call.arguments.field("index").toIntOrNull() ?: return "Choose a step starting at 1."
                 if (index != 1 && playbackPath != (name to index)) return "Check the previous step first."
                 playbackPath = null
+                if (directTask) return "Start a new voice instruction for this workflow."
                 val screen = deviceMutex.withLock { device.observe() }
                 val action = path.next(screen, context.versionOf(screen.packageName), context.resources.configuration.locales.toLanguageTags(), index - 1, value)
                     ?: return "App, version, language or target changed. Stop and ask the user."
                 lastToolScreen = Observation(screen, SystemClock.elapsedRealtime(), requested = true)
-                val result = performAction(action, ticket)
+                val result = performAction(action, ticket, buttonsOnly = true)
                 val verified = result.startsWith("accepted=true; effect=screen_changed") && lastToolScreen?.screen?.let {
                     it.packageName == path.app && path.steps[index - 1].verified(it)
                 } == true
@@ -809,6 +859,7 @@ class GeminiLiveSession internal constructor(
         }
         if (!screensEnabled) return "This profile does not permit screen access or device control."
         if (directTask) return "Screen sharing suspended during a private task. Wait for another user instruction."
+        if (call.name !in setOf("get_screen", "read_browser")) playbackPath = null
         if (showingNumbers && SystemClock.elapsedRealtime() - numbersShownAt >= NumberedControls.LIFETIME) hideNumbers()
         return when (call.name) {
             "numbered_controls" -> {
@@ -889,7 +940,7 @@ class GeminiLiveSession internal constructor(
         }
     }
 
-    private suspend fun performAction(action: DeviceAction, ticket: LiveControl.Ticket): String {
+    private suspend fun performAction(action: DeviceAction, ticket: LiveControl.Ticket, buttonsOnly: Boolean = false): String {
         val current = deviceMutex.withLock { device.observe() }
         if (action.kind == "scroll" && blockedScroll?.let { it.first == action.direction && it.second.sameScreenAs(current) } == true)
             return "No progress in this direction. Stop scrolling and ask for a new instruction."
@@ -921,7 +972,9 @@ class GeminiLiveSession internal constructor(
         if (policy.risk == ActionRisk.UserOnly) return "Blocked: ${policy.reason}"
         val approval = if (policy.risk == ActionRisk.Confirm) {
             if (!screen.sameCompleteScreenAs(current)) return "The full screen could not be verified for confirmation. Call get_screen again or ask the user to handle this step."
-            ActionApproval.request(action, screen, device::elapsedRealtime) { confirmLive(policy.summary) }
+            ActionApproval.request(action, screen, device::elapsedRealtime) {
+                if (buttonsOnly || pcmSource != null) confirmPrivate(policy.summary) else confirmLive(policy.summary)
+            }
                 ?: return "User declined or the approval expired."
         } else null
         currentCoroutineContext().ensureActive()
@@ -931,7 +984,7 @@ class GeminiLiveSession internal constructor(
         else SessionStore.event("action", action.description)
         val (result, fresh) = deviceMutex.withLock {
             currentCoroutineContext().ensureActive()
-            if (!control.valid(ticket) || paused.value || !SessionStore.state.value.active || !setupReady) return "Task cancelled."
+            if (!control.valid(ticket) || paused.value || !currentSession() || !setupReady) return "Task cancelled."
             if (action.kind in setOf("tap_point", "drag")) {
                 // Canvas changes need not change the Accessibility tree. Recheck the masked
                 // pixels after approval, and discard this approval if a new frame has arrived.
@@ -946,7 +999,11 @@ class GeminiLiveSession internal constructor(
                 if (!control.valid(ticket) || !canShareFrame() || !setupReady) return "Task cancelled."
             }
             if (firstActionPending) {
-                lastSpeechEnd?.let { SessionStore.event("notice", "নির্দেশ শেষে প্রথম ধাপ · ${SystemClock.elapsedRealtime() - it} ms") }
+                lastSpeechEnd?.let {
+                    val elapsed = SystemClock.elapsedRealtime() - it
+                    if (firstSteps.size < 500) firstSteps.add(elapsed)
+                    SessionStore.event("notice", "নির্দেশ শেষে প্রথম ধাপ · $elapsed ms")
+                }
                 firstActionPending = false
             }
             actionCount++
@@ -978,8 +1035,8 @@ class GeminiLiveSession internal constructor(
             SessionStore.clearApproval(prompt)
             confirmingLocally = false
             micEpoch++
-            if (!paused.value && canSendRealtime && SessionStore.state.value.active) {
-                SessionStore.phase(SessionPhase.Acting)
+            if (!paused.value && canSendRealtime && currentSession()) {
+                if (currentCoroutineContext().isActive) SessionStore.phase(SessionPhase.Acting)
                 scope.launch(Dispatchers.IO) { runCatching { startRecording() } }
             }
         }
@@ -988,6 +1045,7 @@ class GeminiLiveSession internal constructor(
     private suspend fun confirmLive(description: String): Boolean = coroutineScope {
         // Local approval belongs to this prompt. Transcripts from the open Live turn cannot approve it.
         confirmingLocally = true
+        micEpoch++
         val quiet = interruptPlayback()
         val approval = SessionStore.requestApproval(description)
         memory.onConfirmation(description)
@@ -1026,6 +1084,7 @@ class GeminiLiveSession internal constructor(
         } finally {
             memory.onConfirmation(null)
             SessionStore.clearApproval(approval)
+            micEpoch++
             confirmingLocally = false
             if (!paused.value && canSendRealtime && SessionStore.state.value.active) {
                 scope.launch(Dispatchers.IO) { runCatching { startRecording() } }
@@ -1123,7 +1182,7 @@ class GeminiLiveSession internal constructor(
     }
 
     private fun canShareFrame() = framesEnabled && !directTask && !paused.value && !standby.value && canSendRealtime && !confirmingLocally &&
-        SessionStore.state.value.canUseScreen && SessionStore.state.value.approvalId == null
+        currentSession() && SessionStore.state.value.canUseScreen && SessionStore.state.value.approvalId == null
 
     // ---- Audio input/output ------------------------------------------------------------------
 
@@ -1231,12 +1290,14 @@ class GeminiLiveSession internal constructor(
     private suspend fun inputLoop() {
         val buffer = ByteArray(1_280) // 40 ms of 16 kHz, 16-bit mono PCM.
         val pending = ArrayDeque<ByteArray>()
+        val onset = SpeechOnset()
         var epoch = micEpoch
         var failures = 0
         while (currentCoroutineContext().isActive) {
             if (epoch != micEpoch) {
                 epoch = micEpoch
                 pending.clear()
+                onset.reset()
                 detector?.reset()
             }
             if (!recording || paused.value || confirmingLocally) {
@@ -1250,7 +1311,8 @@ class GeminiLiveSession internal constructor(
             } catch (_: Exception) {
                 -1
             }
-            if (epoch != micEpoch || paused.value || confirmingLocally || !SessionStore.state.value.active) continue
+            if (!currentSession()) return
+            if (epoch != micEpoch || paused.value || confirmingLocally) continue
             if (read <= 0) {
                 if (++failures >= 15) {
                     withContext(Dispatchers.Main.immediate) {
@@ -1292,13 +1354,33 @@ class GeminiLiveSession internal constructor(
                     wakeAt = null
                     while (pending.isNotEmpty() && epoch == micEpoch && canSendRealtime && connection === activeConnection &&
                         !paused.value && !standby.value && !confirmingLocally && SessionStore.state.value.active) {
-                        if (!connection.send(LiveProtocol.realtimeAudio(pending.removeFirst()))) break
+                        val chunk = pending.removeFirst()
+                        if (!connection.send(LiveProtocol.realtimeAudio(chunk))) {
+                            pending.clear()
+                            withContext(Dispatchers.Main.immediate) {
+                                if (activeConnection === connection && canSendRealtime) listenAgain()
+                            }
+                            break
+                        }
+                        audioBytes += chunk.size
                     }
                     pending.clear()
                 }
             }
             if (epoch != micEpoch || standby.value) continue
-            if (connection == null || !canSendRealtime || paused.value || confirmingLocally || !SessionStore.state.value.active) continue
+            if (connection == null || !canSendRealtime || paused.value || confirmingLocally || !currentSession()) continue
+            if (onset.detect(buffer, read)) {
+                val signal = SystemClock.elapsedRealtime()
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeConnection === connection && epoch == micEpoch && canSendRealtime && !confirmingLocally &&
+                        !speechActive && !suppressOutput && currentSession() && (modelTurnActive || activeToolJob?.isActive == true || signal < playbackUntil)) {
+                        if (detectionTimes.size < 500) detectionTimes.add(onset.windowMillis + SystemClock.elapsedRealtime() - signal)
+                        interruptTask(preserveNumbers = true)
+                        lastActivity = signal
+                    }
+                }
+                if (epoch != micEpoch || activeConnection !== connection || !canSendRealtime || confirmingLocally || !currentSession()) continue
+            }
             if (connection.queueSize() > MAX_AUDIO_QUEUE_BYTES || !connection.send(LiveProtocol.realtimeAudio(buffer.copyOf(read)))) {
                 // Sending the end of a sentence with the middle cut out could reverse a command.
                 withContext(Dispatchers.Main.immediate) {
@@ -1329,7 +1411,10 @@ class GeminiLiveSession internal constructor(
                         output.write(chunk.bytes, offset, minOf(1_920, chunk.bytes.size - offset), AudioTrack.WRITE_NON_BLOCKING)
                     }
                     if (written < 0) break
-                    if (written == 0) delay(8) else offset += written
+                    if (written == 0) delay(8) else {
+                        if (chunk.generation == audioGeneration) playbackUntil = SystemClock.elapsedRealtime() + 240L
+                        offset += written
+                    }
                 }
             } catch (_: IllegalStateException) {
                 // Track can be released during session shutdown.
@@ -1338,6 +1423,9 @@ class GeminiLiveSession internal constructor(
     }
 
     private fun interruptPlayback(): Job {
+        val start = SystemClock.elapsedRealtime()
+        val wasPlaying = start < playbackUntil
+        playbackUntil = 0L
         audioGeneration++
         while (audioQueue.tryReceive().isSuccess) Unit
         return scope.launch(Dispatchers.IO) {
@@ -1347,6 +1435,10 @@ class GeminiLiveSession internal constructor(
                     output.pause()
                     output.flush()
                 }
+            }
+            if (wasPlaying) {
+                val elapsed = SystemClock.elapsedRealtime() - start
+                withContext(Dispatchers.Main.immediate) { if (stopTimes.size < 500) stopTimes.add(elapsed) }
             }
         }
     }
@@ -1435,6 +1527,7 @@ class GeminiLiveSession internal constructor(
         requestedRestart = true
         SessionStore.phase(SessionPhase.Connecting)
         if (!wasPaused) activeConnection?.cancel()
+        directTask = false
         standby.value = false
         paused.value = false
     }

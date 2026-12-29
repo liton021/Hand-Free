@@ -163,7 +163,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                 if (!draft.voiceOnly) SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
                     "Android 11+ এ সেকেন্ডে সর্বোচ্চ একটি ছবি। পাসওয়ার্ডের অংশ ঢেকে দেওয়া হয়। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।",
                     draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
-                OutlinedTextField(draft.googleLiveVoice, { draft = draft.copy(liveVoice = it); error = null }, label = { Text("Live voice") },
+                OutlinedTextField(draft.googleLiveVoice, { name -> draft = draft.copy(liveVoice = name, liveRoutes = draft.liveRoutes.map { it.copy(tested = false) }); error = null }, label = { Text("Live voice") },
                     singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-voice"),
                     supportingText = { Text("যেমন Kore, Puck, Charon") })
                 OutlinedTextField(liveContextText, { value ->

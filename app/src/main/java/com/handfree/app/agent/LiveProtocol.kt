@@ -269,7 +269,8 @@ object LiveProtocol {
         val error = when (val value = root["error"]) {
             null -> null
             is JsonObject -> {
-                val status = value["status"]?.jsonPrimitive?.contentOrNull
+                val status = value["status"]?.jsonPrimitive?.contentOrNull?.takeIf { it in setOf(
+                    "RESOURCE_EXHAUSTED", "UNAUTHENTICATED", "INVALID_ARGUMENT", "PERMISSION_DENIED", "UNAVAILABLE", "NOT_FOUND", "INTERNAL") }
                 if (status.isNullOrBlank()) "Live সেবা একটি ত্রুটি পাঠিয়েছে।" else "Live সেবা ত্রুটি পাঠিয়েছে ($status)।"
             }
             else -> "Live সেবা একটি ত্রুটি পাঠিয়েছে।"

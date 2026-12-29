@@ -25,6 +25,7 @@ class NumberOverlay(private val service: AccessibilityService) {
     fun grid(map: TargetGrid): Boolean {
         clear()
         val view = object : View(service) {
+            private val origin = IntArray(2)
             private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
                 textSize = 14f * resources.displayMetrics.density
@@ -32,7 +33,6 @@ class NumberOverlay(private val service: AccessibilityService) {
             }
             override fun onDraw(canvas: Canvas) {
                 if (layer !== this) return
-                val origin = IntArray(2)
                 getLocationOnScreen(origin)
                 canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
                 for (index in 1..9) {

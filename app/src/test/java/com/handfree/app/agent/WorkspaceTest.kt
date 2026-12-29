@@ -34,7 +34,10 @@ class WorkspaceTest {
                 url.contains("sheets.googleapis.com") -> {
                     put("spreadsheetId", "sheet-one"); putJsonObject("properties") { put("title", "জানুয়ারি") }
                 }
-                url.endsWith("/drafts/send") -> { put("id", "sent"); putJsonArray("labelIds") { add("SENT") } }
+                url.endsWith("/drafts/send") -> {
+                    assertEquals(raw,body!!.getValue("message").jsonObject.field("raw"))
+                    put("id", "sent"); putJsonArray("labelIds") { add("SENT") }
+                }
                 url.contains("gmail.googleapis.com") -> {
                     if (method == "POST") raw = body!!.getValue("message").jsonObject.field("raw")
                     put("id", "draft-one"); putJsonObject("message") { put("raw", raw); putJsonArray("labelIds") { add("DRAFT") } }
@@ -120,6 +123,28 @@ class WorkspaceTest {
         engine().execute(sheet)
         assertTrue(writes.isEmpty())
         assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun serverTransportHeadersAreAllowedButExtraRecipientsStayBlocked() = runTest {
+        engine().execute(draft)
+        val send = JsonObject(draft + mapOf("operation" to JsonPrimitive("send_draft"), "id" to JsonPrimitive("draft-one")))
+        val decoder = java.util.Base64.getUrlDecoder()
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val original = decoder.decode(raw).toString(Charsets.UTF_8)
+        raw = encoder.encodeToString(("Bcc: hidden@example.invalid\r\n" + original).toByteArray())
+        engine().execute(send)
+        assertEquals(1,writes.size)
+        raw = encoder.encodeToString(("Date: Tue, 29 Dec 2026 17:00:00 +0600\r\nFrom: test@example.invalid\r\n" + original).toByteArray())
+        // The send endpoint must receive our approved raw message, never the server's variant.
+        val transport = raw
+        val exactEngine = Workspace(GoogleApi { method, url, body ->
+            if (url.endsWith("/drafts/send")) {
+                assertEquals(original,decoder.decode(body!!.getValue("message").jsonObject.field("raw")).toString(Charsets.UTF_8))
+                buildJsonObject { put("id","sent"); putJsonArray("labelIds") { add("SENT") } }
+            } else api.request(method,url,body)
+        }, "test-owner", "test@example.invalid", true, { state }, { change -> change(state).also { state = it } }, { true }, { true })
+        assertTrue(exactEngine.execute(send).contains("Sent message"))
+        assertEquals(transport,raw)
     }
 
     @Test fun documentReaderShareAndTrashVerifyBeforeReturning() = runTest {

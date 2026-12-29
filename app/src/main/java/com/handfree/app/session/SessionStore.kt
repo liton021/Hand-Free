@@ -28,8 +28,11 @@ data class SessionState(
     val utterance: String = "",
     val response: String = "",
     val approvalId: Long? = null,
+    val sessionId: Long = 0,
+    val taskId: Long = 0,
+    val screenEnabled: Boolean = true,
 ) {
-    val canUseScreen: Boolean get() = active && when (phase) {
+    val canUseScreen: Boolean get() = active && screenEnabled && when (phase) {
         SessionPhase.Standby, SessionPhase.Connecting, SessionPhase.Paused, SessionPhase.Idle, SessionPhase.Error -> false
         else -> true
     }
@@ -45,13 +48,16 @@ object SessionStore {
     val state = mutable.asStateFlow()
     private var pendingApproval: ApprovalPrompt? = null
     private var nextApprovalId = 0L
+    private var nextSessionId = 0L
     val controls = Channel<SessionControl>(Channel.CONFLATED)
 
     fun begin(phase: SessionPhase = SessionPhase.Listening) {
         cancelApproval()
         while (controls.tryReceive().isSuccess) { /* Drop controls from an ended session. */ }
-        mutable.value = SessionState(active = true, phase = phase)
+        mutable.value = SessionState(active = true, phase = phase, sessionId = ++nextSessionId)
     }
+    fun allowScreen(enabled: Boolean) { mutable.update { it.copy(screenEnabled = enabled) } }
+    fun newTask() { mutable.update { it.copy(taskId = it.taskId + 1) } }
     fun phase(phase: SessionPhase) {
         mutable.update {
             val response = if (phase == SessionPhase.Thinking || phase == SessionPhase.Acting) "" else it.response
