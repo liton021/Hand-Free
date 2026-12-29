@@ -30,7 +30,7 @@ class LiveProtocolTest {
             setup.getValue("systemInstruction").jsonObject.getValue("parts").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
         )
         val declarations = setup.getValue("tools").jsonArray.single().jsonObject.getValue("functionDeclarations").jsonArray
-        assertEquals(listOf("perform_action", "get_screen", "read_browser"), declarations.map { it.jsonObject.getValue("name").jsonPrimitive.content })
+        assertEquals(listOf("perform_action", "get_screen", "read_browser", "numbered_controls"), declarations.map { it.jsonObject.getValue("name").jsonPrimitive.content })
         assertTrue(declarations.all { it.jsonObject.getValue("behavior").jsonPrimitive.content == "BLOCKING" })
         assertTrue(declarations.all { it.jsonObject.containsKey("parametersJsonSchema") })
         assertFalse(declarations.toString().contains("inspect_screen"))

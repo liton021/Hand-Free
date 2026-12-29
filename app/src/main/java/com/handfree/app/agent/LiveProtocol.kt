@@ -115,6 +115,27 @@ object LiveProtocol {
         })
         add(getScreen)
         add(readBrowser)
+        add(buildJsonObject {
+            put("name", "numbered_controls")
+            put("description", "When requested, show numbers over clickable buttons, hide numbers, or tap a visible number chosen by the user. A number is not a node ID. Use tap only on a subsequent explicit user request.")
+            put("behavior", "BLOCKING")
+            putJsonObject("parametersJsonSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("operation") {
+                        put("type", "string")
+                        putJsonArray("enum") { listOf("show", "hide", "tap").forEach { add(JsonPrimitive(it)) } }
+                    }
+                    putJsonObject("number") { put("type", "integer"); put("minimum", 1); put("maximum", 40) }
+                    putJsonObject("sensitive") {
+                        put("type", "boolean")
+                        put("description", "Mark any sensitive tap for confirmation just like perform_action.")
+                    }
+                }
+                putJsonArray("required") { add(JsonPrimitive("operation")) }
+                put("additionalProperties", false)
+            }
+        })
     }
 
     fun setup(

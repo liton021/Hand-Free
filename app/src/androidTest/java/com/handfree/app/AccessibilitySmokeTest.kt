@@ -122,6 +122,38 @@ class AccessibilitySmokeTest {
         }
     }
 
+    @Test fun visibleNumberResolvesOnceAndPreservesApprovalRequirement() = runBlocking {
+        val screen = openFixture()
+        val service = HandFreeAccessibilityService.current!!
+        val labels = withContext(Dispatchers.Main) { service.showNumbers(screen) } ?: error("No buttons")
+        assertFalse(labels.contains("MASK_THIS_PASSWORD"))
+        assertFalse(labels.contains("864275"))
+        val number = labels.lineSequence().first { it.endsWith(": Send message") }.substringBefore(':').toInt()
+        val bounds = screen.nodes.single { it.label == "Send message" }.bounds
+        waitFor("Number badge did not render on the Send button") {
+            val bitmap = automation.takeScreenshot() ?: return@waitFor false
+            val shot = try { bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) } finally { bitmap.recycle() }
+                ?: return@waitFor false
+            try {
+                (maxOf(0, bounds.top) until minOf(bounds.bottom, shot.height) step 5).any { y ->
+                    (maxOf(0, bounds.left) until minOf(bounds.right, shot.width) step 5).any { x ->
+                        val color = shot.getPixel(x, y)
+                        Color.red(color) in 20..28 && Color.green(color) in 54..62 && Color.blue(color) in 136..144
+                    }
+                }
+            } finally { shot.recycle() }
+        }
+        withContext(Dispatchers.Main) {
+            val fresh = service.capture()
+            val target = service.takeNumber(number, fresh) ?: error("Number disappeared")
+            assertEquals("Send message", target.label)
+            assertNull(service.takeNumber(number, fresh))
+            val rejected = service.act(DeviceAction("tap", "নম্বর $number", target.id), fresh)
+            assertFalse(rejected.success)
+            assertTrue(rejected.message.contains("approval"))
+        }
+    }
+
     @Test fun screenshotsMaskPasswordFieldsBeforeLeavingTheDevice() = runBlocking {
         openFixture()
         val snapshot = waitForSnapshot("Test password and OTP fields did not appear") { screen ->

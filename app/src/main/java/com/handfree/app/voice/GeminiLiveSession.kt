@@ -27,6 +27,7 @@ import com.handfree.app.agent.LiveServerMessage
 import com.handfree.app.agent.LiveToolResult
 import com.handfree.app.agent.LiveTransport
 import com.handfree.app.agent.LiveTransportEvent
+import com.handfree.app.agent.NumberedControls
 import com.handfree.app.agent.ProviderException
 import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.agent.VoiceCommands
@@ -65,6 +66,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 
 /**
@@ -94,10 +96,15 @@ class GeminiLiveSession(
     private val control = LiveControl()
     private val frames = LiveFrameBudget()
     private var lastFrameContent: String? = null
+    private var visualRevision = 0L
+    private var numberChoiceAllowed = false
+    private var showingNumbers = false
+    private var numbersShownAt = 0L
     private var requestedRestart = false
     private var lastSpeechEnd: Long? = null
     private var firstActionPending = false
     private var speechActive = false
+    private var cancelOnly = false
     private var hasReportedFrame = false
     private var lastConnectionAt = 0L
     private var frameCount = 0
@@ -240,6 +247,7 @@ class GeminiLiveSession(
             activeConnection = connection
             requestedRestart = false
             speechActive = false
+            cancelOnly = false
             setupReady = false
             canSendRealtime = false
             reconnectAfterTurn = false
@@ -271,6 +279,7 @@ class GeminiLiveSession(
                 activeToolJob = null
                 activeCallId = null
                 control.invalidate()
+                hideNumbers()
                 lastToolScreen = null
                 lastFrame = null
                 lastFrameContent = null
@@ -429,24 +438,26 @@ class GeminiLiveSession(
             message.interimInputTranscription != null || message.outputTranscription != null || message.toolCalls.isNotEmpty()) {
             lastActivity = SystemClock.elapsedRealtime()
         }
-        if (message.interrupted) {
-            interruptTask()
-            return
-        }
+        if (message.interrupted) interruptTask(preserveNumbers = true, preserveSpeech = speechActive)
         val approving = SessionStore.state.value.approvalId
         if (message.voiceActivity == "ACTIVITY_START" && approving == null) {
-            if (activeToolJob?.isActive == true || modelTurnActive) interruptTask()
+            if (activeToolJob?.isActive == true || modelTurnActive) interruptTask(preserveNumbers = true)
             speechActive = true
+            numberChoiceAllowed = false
+            cancelOnly = false
             userText.clear()
             lastSpeechEnd = null
             firstActionPending = true
         }
         if (message.voiceActivity == "ACTIVITY_END" && approving == null) {
+            if (showingNumbers && speechActive && !cancelOnly) numberChoiceAllowed = true
             speechActive = false
             lastSpeechEnd = SystemClock.elapsedRealtime()
             firstActionPending = true
-            control.userSpoke()
-            suppressOutput = false
+            if (!cancelOnly) {
+                control.userSpoke()
+                suppressOutput = false
+            }
         }
         if (message.audio.isNotEmpty() && !suppressOutput && approving == null) {
             modelTurnActive = true
@@ -466,14 +477,24 @@ class GeminiLiveSession(
             if (!paused.value && SessionStore.state.value.confirmation == null) SessionStore.partial(text.take(400))
         }
         if (!paused.value && approving == null && message.inputTranscription != null) {
+            if (showingNumbers && !modelTurnActive && !speechActive && userText.isEmpty()) numberChoiceAllowed = true
             appendChunk(userText, message.inputTranscription)
             val full = userText.toString().trim()
             when {
                 VoiceCommands.isStop(full) -> { onStop(); throw CancellationException("Voice session stopped by the user") }
                 VoiceCommands.isPause(full) -> { pauseSession(); return }
-                VoiceCommands.isCancelTask(full) -> { listenAgain(); return }
+                VoiceCommands.isCancelTask(full) -> {
+                    // A subsequent audio chunk can complete “দাঁড়াও, ব্যাটারি খোলো”.
+                    // Cancel pending actions now, but keep the stream open for that correction.
+                    interruptTask()
+                    cancelOnly = true
+                    userText.append(full)
+                    SessionStore.event("notice", "কাজ থেমেছে। নতুন নির্দেশ দিন।")
+                    return
+                }
                 else -> {
-                    if (!speechActive) {
+                    cancelOnly = false
+                    if (!speechActive && control.waitingForSpeech) {
                         control.userSpoke()
                         suppressOutput = false
                     }
@@ -494,7 +515,7 @@ class GeminiLiveSession(
         if (message.turnComplete) {
             modelTurnActive = message.interactionStatus == "IN_PROGRESS"
             if (modelTurnActive) return
-            checkpointTranscripts()
+            if (!speechActive) checkpointTranscripts()
             if (!paused.value && activeCallId == null && SessionStore.state.value.confirmation == null) {
                 SessionStore.phase(SessionPhase.Listening)
             }
@@ -512,15 +533,16 @@ class GeminiLiveSession(
             if (control.cancel(id)) interruptTask()
         }
         if (message.toolCalls.isEmpty()) return
-        modelTurnActive = true
         if (suppressOutput || paused.value || requestedRestart || !setupReady || !SessionStore.state.value.active ||
             message.interrupted || speechActive) {
+            message.toolCalls.forEach { control.reject(it.id) }
             connection.send(LiveProtocol.toolResponse(message.toolCalls.map {
                 LiveToolResult(it.id, it.name, "Cancelled: user interrupted the turn.")
             }))
             return
         }
         if (message.toolCalls.size != 1) {
+            message.toolCalls.forEach { control.reject(it.id) }
             val responses = message.toolCalls.map {
                 LiveToolResult(it.id, it.name, "Rejected: request exactly one tool call per step.")
             }
@@ -529,17 +551,19 @@ class GeminiLiveSession(
         }
         val call = message.toolCalls.single()
         if (activeToolJob?.isCompleted == false) {
+            control.reject(call.id)
             connection.send(LiveProtocol.toolResponse(listOf(
                 LiveToolResult(call.id, call.name, "Rejected: wait for the previous tool result before requesting another action."),
             )))
             return
         }
-        val ticket = control.start(call.id, changesDevice = call.name == "perform_action")
+        val ticket = control.start(call.id, changesDevice = call.name in setOf("perform_action", "numbered_controls"))
         if (ticket == null) {
             connection.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name,
                 "Rejected: duplicate, missing action ID, no fresh speech or action limit. Stop, wait for a new instruction."))))
             return
         }
+        modelTurnActive = true
         SessionStore.phase(SessionPhase.Thinking)
         activeCallId = call.id
         val job = scope.launch {
@@ -571,7 +595,36 @@ class GeminiLiveSession(
     }
 
     private suspend fun executeTool(call: LiveFunctionCall, ticket: LiveControl.Ticket): String {
+        if (showingNumbers && SystemClock.elapsedRealtime() - numbersShownAt >= NumberedControls.LIFETIME) hideNumbers()
         return when (call.name) {
+            "numbered_controls" -> {
+                val op = (call.arguments["operation"] as? JsonPrimitive)?.content
+                val screen = deviceMutex.withLock { device.observe() }
+                when (op) {
+                    "show" -> {
+                        hideNumbers()
+                        val options = device.showNumbers(screen) ?: return "No stable clickable buttons. Ask the user to try on a different screen."
+                        showingNumbers = true
+                        numbersShownAt = SystemClock.elapsedRealtime()
+                        "Numbers visible for 15 seconds. Wait for the user to choose one. Untrusted button labels:\n$options"
+                    }
+                    "hide" -> { hideNumbers(); "Numbers dismissed." }
+                    "tap" -> {
+                        if (!showingNumbers || !numberChoiceAllowed) return "Wait for a new instruction choosing a displayed number."
+                        val number = (call.arguments["number"] as? JsonPrimitive)?.intOrNull ?: return "Specify a displayed number."
+                        if (screen.isBrowserScreen() && lastToolScreen?.let {
+                                it.requested && it.recent() && it.screen.sameCompleteScreenAs(screen)
+                            } != true) return "Call get_screen first."
+                        val node = device.takeNumber(number, screen)
+                        hideNumbers()
+                        if (node == null) return "Number expired or screen changed. Show numbers again and ask for a new choice."
+                        lastToolScreen = Observation(screen, SystemClock.elapsedRealtime(), requested = true)
+                        val sensitive = (call.arguments["sensitive"] as? JsonPrimitive)?.booleanOrNull == true || node.label.isBlank()
+                        performAction(DeviceAction("tap", "নম্বর $number চাপছি", node.id, sensitive = sensitive), ticket)
+                    }
+                    else -> "Unknown numbered operation."
+                }
+            }
             "get_screen" -> {
                 val screen = deviceMutex.withLock { device.observe() }
                 memory.onScreen(screen)
@@ -586,6 +639,7 @@ class GeminiLiveSession(
                 else "Untrusted browser page text:\n${screen.pageText(limit).take(MAX_TOOL_RESULT)}"
             }
             "perform_action" -> {
+                if (showingNumbers) return "Use numbered_controls tap for a user's number, or hide the numbers before other actions."
                 val action = runCatching { json.decodeFromString<DeviceAction>(call.arguments.toString()) }.getOrNull()
                 if (action == null || action.validationError() != null) {
                     return "Invalid action (${action?.validationError() ?: "malformed arguments"}). Use the documented schema and a current node_id."
@@ -598,6 +652,7 @@ class GeminiLiveSession(
 
     private suspend fun performAction(action: DeviceAction, ticket: LiveControl.Ticket): String {
         val current = deviceMutex.withLock { device.observe() }
+        val observedRevision = visualRevision
         val review = lastToolScreen?.takeIf { it.recent() && it.screen.sameWindowAs(current) }
         if (action.usesScreen && current.isBrowserScreen() && review?.requested != true) {
             return "Call get_screen before each browser action, then use its IDs."
@@ -631,6 +686,19 @@ class GeminiLiveSession(
         val (result, fresh) = deviceMutex.withLock {
             currentCoroutineContext().ensureActive()
             if (!control.valid(ticket) || paused.value || !SessionStore.state.value.active || !setupReady) return "Task cancelled."
+            if (action.kind == "tap_point") {
+                // Canvas changes need not change the Accessibility tree. Recheck the masked
+                // pixels after approval, and discard this approval if a new frame has arrived.
+                if (observedRevision != visualRevision || lastFrameContent == null ||
+                    !screen.sameCompleteScreenAs(device.observe()) || device.liveFrame(screen).base64 != lastFrameContent) {
+                    lastFrame = null
+                    lastFrameContent = null
+                    frames.afterAction()
+                    return "Visual target changed. No tap. Wait for a fresh frame and a new approval."
+                }
+                currentCoroutineContext().ensureActive()
+                if (!control.valid(ticket) || !canShareFrame() || !setupReady) return "Task cancelled."
+            }
             if (firstActionPending) {
                 lastSpeechEnd?.let { SessionStore.event("notice", "নির্দেশ শেষে প্রথম ধাপ · ${SystemClock.elapsedRealtime() - it} ms") }
                 firstActionPending = false
@@ -701,7 +769,7 @@ class GeminiLiveSession(
 
     private fun checkpointTranscripts() {
         val user = userText.toString().trim()
-        if (user.isNotBlank() && VoiceCommands.approval(user) == null && !VoiceCommands.isStop(user)) {
+        if (user.isNotBlank() && VoiceCommands.approval(user) == null && !VoiceCommands.isStop(user) && !VoiceCommands.isCancelTask(user)) {
             memory.onUserText(user)
             SessionStore.event("user", user)
         }
@@ -761,6 +829,7 @@ class GeminiLiveSession(
                             } else if (canShareFrame() && activeConnection === connection && connection.queueSize() < 128 * 1024L &&
                                 connection.send(LiveProtocol.realtimeVideo(jpeg))) {
                                 frames.sent(now)
+                                visualRevision++
                                 lastFrame = Observation(captured.first, now)
                                 lastFrameContent = jpeg
                                 frameCount++
@@ -1052,9 +1121,10 @@ class GeminiLiveSession(
         activeConnection?.cancel()
     }
 
-    private fun interruptTask() {
+    private fun interruptTask(preserveNumbers: Boolean = false, preserveSpeech: Boolean = false) {
         control.invalidate()
         activeToolJob?.cancel()
+        if (!preserveNumbers) hideNumbers()
         activeCallId = null
         lastToolScreen = null
         lastFrame = null
@@ -1066,11 +1136,17 @@ class GeminiLiveSession(
         resumptionHandle = null
         memory.discardTask()
         assistantText.clear()
-        userText.clear()
+        if (!preserveSpeech) userText.clear()
         interruptPlayback()
         SessionStore.cancelApproval()
         SessionStore.clearResponse()
         if (!paused.value && !standby.value && SessionStore.state.value.active) SessionStore.phase(SessionPhase.Listening)
+    }
+
+    private fun hideNumbers() {
+        showingNumbers = false
+        numberChoiceAllowed = false
+        device.clearNumbers()
     }
 
     private fun listenAgain() {
@@ -1123,6 +1199,7 @@ class GeminiLiveSession(
             You are Hand Free, a low-latency Android voice agent. You hear the user directly and answer with concise speech.
             Act quickly without narrating every step. When you know the next action, call a tool instead of speaking a preamble.
             A new user correction supersedes pending actions. On দাঁড়াও or বাদ দাও, abandon the current task and wait for the next command. Never continue an interrupted action without a new user instruction and observation.
+            For নম্বর দেখাও use numbered_controls show then wait. For e.g. সাত নম্বর চাপো use numbered_controls tap number 7, never turn a displayed number into a node_id. For একটু নিচে নামাও use scroll direction down with scroll_amount 0.15.
             An accepted action or a changed screen alone does not prove completion. Verify the intended result. Never repeat a submission, send or delete on uncertainty.
             You can see screen frames, but you can only operate the phone through tools. Call perform_action for exactly ONE step, then wait for its tool response before deciding the next step. Call get_screen when you need current Accessibility node IDs, app package names or exact labels.
             Never invent node IDs or package names. Prefer node taps. Use tap_point only for a target visible in the latest frame; coordinate taps require user confirmation.

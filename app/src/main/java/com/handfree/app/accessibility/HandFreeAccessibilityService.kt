@@ -30,7 +30,6 @@ import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.agent.remap
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.session.SessionStore
-import com.handfree.app.session.SessionPhase
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +52,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 class HandFreeAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlay: FloatingAssistant
+    private val numbers by lazy { NumberOverlay(this) }
     private var apps: Map<String, String> = emptyMap()
     private var appList = ""
     private val screenChanges = Channel<Unit>(Channel.CONFLATED)
@@ -64,6 +64,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         // a second overlay or collector on top of the old one.
         current?.takeIf { it !== this }?.let { old ->
             if (old::overlay.isInitialized) old.overlay.close()
+            old.numbers.clear()
         }
         if (::overlay.isInitialized) overlay.close()
         overlayJob?.cancel()
@@ -73,7 +74,10 @@ class HandFreeAccessibilityService : AccessibilityService() {
         overlayJob = scope.launch {
             // A failing overlay is cosmetic; it must never take down the
             // accessibility service the voice session depends on.
-            SessionStore.state.collect { state -> runCatching { overlay.render(state) } }
+            SessionStore.state.collect { state ->
+                if (!state.canUseScreen || state.approvalId != null) numbers.clear()
+                runCatching { overlay.render(state) }
+            }
         }
     }
 
@@ -83,6 +87,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
         try {
             if (SessionStore.state.value.canUseScreen && event != null && event.packageName?.toString() != packageName) {
                 screenChanges.trySend(Unit)
+                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) numbers.clear()
             }
         } catch (_: Exception) {
             // An event callback must never crash the service. The agent
@@ -109,12 +115,14 @@ class HandFreeAccessibilityService : AccessibilityService() {
         // each device action and reports when it is truly unavailable.
         overlayJob?.cancel()
         overlayJob = null
+        numbers.clear()
         if (::overlay.isInitialized) overlay.close()
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        numbers.clear()
         // Called before onDestroy when Android disables the service. Reflecting it
         // immediately keeps the app from offering a session it cannot control.
         if (current === this) {
@@ -223,7 +231,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 if (collected.size > browser.maxNodes || !complete) append("Screen truncated. Scroll to reveal other content.")
             }.trim()
             return ScreenSnapshot(foreground, nodes, appList, note, width, height, windowId = root.windowId,
-                localNodes = ordered, treeComplete = complete)
+                localNodes = ordered, treeComplete = complete).also(numbers::hideIfChanged)
         } finally { root.recycle() }
     }
 
@@ -250,6 +258,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     suspend fun act(action: DeviceAction, observed: ScreenSnapshot? = null, approval: ActionApproval? = null): ActionResult {
         currentCoroutineContext().ensureActive()
         if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Screen controls inactive.")
+        numbers.clear()
         action.validationError()?.let { return ActionResult(false, it) }
         if (displayUnavailable()) return ActionResult(false, "Device is locked or the display is off.")
         if (!action.usesScreen) {
@@ -620,6 +629,14 @@ class HandFreeAccessibilityService : AccessibilityService() {
         overlay.setVisible(visible)
     }.capture(observed, live)
 
+    fun showNumbers(screen: ScreenSnapshot): String? = if (SessionStore.state.value.canUseScreen &&
+        !displayUnavailable() && screen.sameCompleteScreenAs(capture())) numbers.show(screen) else null
+
+    fun takeNumber(number: Int, screen: ScreenSnapshot): ScreenNode? = if (SessionStore.state.value.canUseScreen &&
+        !displayUnavailable()) numbers.take(number, screen) else null
+
+    fun clearNumbers() = numbers.clear()
+
     private fun isAccessibilityEnabled(): Boolean = feedbackAvailable()
 
     private fun clearPendingScreenEvents() { screenChanges.tryReceive() }
@@ -650,6 +667,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
 class AccessibilityDevice : DeviceController {
     private fun service() = HandFreeAccessibilityService.current ?: error("Accessibility সংযোগ বিচ্ছিন্ন হয়েছে। Settings থেকে আবার চালু করুন।")
     fun resolveApp(label: String) = service().resolveLaunchableApp(label)
+    fun showNumbers(screen: ScreenSnapshot) = service().showNumbers(screen)
+    fun takeNumber(number: Int, screen: ScreenSnapshot) = service().takeNumber(number, screen)
+    fun clearNumbers() = HandFreeAccessibilityService.current?.clearNumbers()
     override suspend fun observe() = service().capture()
     override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = service().act(action, observed, approval)
     override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)

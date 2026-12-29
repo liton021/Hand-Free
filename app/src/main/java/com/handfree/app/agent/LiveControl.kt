@@ -31,6 +31,11 @@ class LiveControl {
         return true
     }
 
+    /** Calls refused before start (e.g. arriving during speech) must stay refused on replay. */
+    fun reject(id: String) {
+        if (id.isNotBlank()) remember(id)
+    }
+
     fun start(id: String, changesDevice: Boolean): Ticket? {
         // Without a stable call ID a write cannot be de-duplicated across reconnects.
         if (changesDevice && id.isBlank()) return null
@@ -50,6 +55,36 @@ class LiveControl {
         if (!seen.add(id)) return false
         if (seen.size > 512) seen.remove(seen.first())
         return true
+    }
+}
+
+/** Numbers belong to one specific screen and never resolve to a replacement row. */
+class NumberedControls private constructor(
+    val screen: ScreenSnapshot,
+    val buttons: List<ScreenNode>,
+    private val createdAt: Long,
+) {
+    fun resolve(number: Int, fresh: ScreenSnapshot, now: Long): ScreenNode? {
+        if (now - createdAt !in 0L until LIFETIME || !screen.sameCompleteScreenAs(fresh)) return null
+        return buttons.getOrNull(number - 1)
+    }
+
+    fun describe(): String = buttons.mapIndexed { index, node ->
+        "${index + 1}: ${node.label.ifBlank { node.role.substringAfterLast('.') }.take(75)}"
+    }.joinToString("\n")
+
+    companion object {
+        const val LIFETIME = 15_000L
+        fun create(screen: ScreenSnapshot, now: Long): NumberedControls? {
+            if (screen.protectedWindow || !screen.treeComplete || screen.packageName in
+                setOf("", "locked", "unavailable", "com.handfree.app") || ActionPolicy.isCredentialApp(screen.packageName) ||
+                ActionPolicy.isSystemConsent(screen.packageName)) return null
+            val buttons = screen.nodes.filter { node ->
+                node.clickable && node.enabled && !node.password && node.bounds.area > 0 &&
+                    node.bounds.right > 0 && node.bounds.bottom > 0 && node.bounds.top < screen.height && node.bounds.left < screen.width
+            }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }, { it.id })).take(40)
+            return if (buttons.isEmpty()) null else NumberedControls(screen, buttons, now)
+        }
     }
 }
 

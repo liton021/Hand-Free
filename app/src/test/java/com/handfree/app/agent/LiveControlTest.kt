@@ -7,6 +7,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveControlTest {
+    @Test fun `numbered controls follow screen order and expire on changes`() {
+        val top = ScreenNode(77, "Edit", bounds = Bounds(100, 10, 200, 90), clickable = true)
+        val other = top.copy(id = 4, bounds = Bounds(40, 180, 140, 230))
+        val screen = ScreenSnapshot("app", listOf(other, top, top.copy(id = 3, password = true)), width = 720, height = 1600)
+        val numbers = NumberedControls.create(screen, 100)!!
+        assertEquals(listOf(top, other), numbers.buttons)
+        assertEquals(top, numbers.resolve(1, screen, 110))
+        assertNull(numbers.resolve(77, screen, 110))
+        assertNull(numbers.resolve(2, screen.copy(windowId = 8), 210))
+        assertNull(numbers.resolve(2, screen.copy(nodes = listOf(top)), 220))
+        assertNull(numbers.resolve(1, screen, 15_100))
+        assertNull(NumberedControls.create(screen.copy(protectedWindow = true), 100))
+    }
     @Test fun `a stopped task cannot dispatch a delayed action even after the next task starts`() = runTest {
         val owner = LiveControl()
         assertNull(owner.start("pre-speech", true))
@@ -34,12 +47,16 @@ class LiveControlTest {
         assertFalse(owner.cancel("future"))
         assertNull(owner.start("future", true))
         val first = owner.start("tap", true)!!
+        owner.reject("late-rejected")
+        owner.reject("tap")
+        assertTrue(owner.valid(first))
         assertNull(owner.start("overlap", true))
         assertFalse(owner.cancel("other"))
         assertTrue(owner.valid(first))
         assertTrue(owner.cancel("tap"))
         assertFalse(owner.valid(first))
         owner.userSpoke()
+        assertNull(owner.start("late-rejected", true))
         assertNull(owner.start("tap", true))
         val action = owner.start("send", true)!!
         owner.finish(action)
