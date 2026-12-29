@@ -15,7 +15,7 @@ CHECKSUM
 cp "$work/runtime.aar" "$out/sherpa-onnx.aar"
 tar -xjf "$work/model.tar.bz2" -C "$work" "$model/tokens.txt" "$model/README.md" \
     "$model/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" \
-    "$model/decoder-epoch-12-avg-2-chunk-16-left-64.onnx" \
+    "$model/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx" \
     "$model/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
 for part in encoder decoder joiner; do
     cp "$work/$model/$part-epoch-12-avg-2-chunk-16-left-64.int8.onnx" "$out/assets/wake/$part.onnx"
