@@ -23,6 +23,23 @@ import org.junit.runner.RunWith
 class AppSmokeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun personalSettingsAreReachableWithoutStartingAMicrophone() {
+        compose.onNodeWithText("নিজের কাজ ও শেখানো ধাপ").performScrollTo().performClick()
+        compose.onNodeWithText("ফোনে রাখা তথ্য").assertIsDisplayed()
+        screenshot("personal-notes")
+        compose.onNodeWithTag("personal-1").performClick()
+        compose.onNodeWithText("দেখে শেখো").performScrollTo().assertIsDisplayed()
+        screenshot("personal-teaching")
+        compose.onNodeWithTag("personal-2").performScrollTo().performClick()
+        compose.onNodeWithTag("media-caption").performScrollTo().assertIsDisplayed()
+        screenshot("personal-media")
+        compose.onNodeWithTag("personal-3").performScrollTo().performClick()
+        compose.onNodeWithText("Gmail-সহ সংযোগ").performScrollTo().assertIsDisplayed()
+        screenshot("personal-workspace")
+        compose.onNodeWithContentDescription("ফিরে যান").performClick()
+        compose.onNodeWithText("কথা শুরু করুন").assertIsDisplayed()
+    }
+
     @Test fun homeAndProviderSettingsAreUsable() {
         compose.onNodeWithText("ফোনে কী করতে চান?").assertIsDisplayed()
         compose.onNodeWithText("কথা শুরু করুন").assertIsDisplayed()

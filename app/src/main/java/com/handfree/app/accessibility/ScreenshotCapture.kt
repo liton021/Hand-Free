@@ -32,6 +32,7 @@ class ScreenshotCapture(
     private val setOverlayVisible: (Boolean) -> Unit,
 ) {
     suspend fun capture(expected: ScreenSnapshot, live: Boolean = false): ScreenImage {
+        check(SessionStore.state.value.phase != com.handfree.app.session.SessionPhase.Teaching)
         if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("Screenshot vision-এর জন্য Android 11 বা নতুন সংস্করণ লাগবে। UI-এর লেখা দিয়ে কাজ করা যাবে।")
         check(SessionStore.state.value.canUseScreen) { "সেশন থেমেছে।" }
         check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "ফোন আনলক করুন।" }

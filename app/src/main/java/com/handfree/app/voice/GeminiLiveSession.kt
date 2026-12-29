@@ -571,7 +571,7 @@ class GeminiLiveSession internal constructor(
             speechActive = false
             lastSpeechEnd = SystemClock.elapsedRealtime()
             firstActionPending = true
-            if (!cancelOnly) {
+            if (!cancelOnly && VoiceCommands.approval(userText.toString()) == null) {
                 control.userSpoke()
                 suppressOutput = false
             }
@@ -609,8 +609,9 @@ class GeminiLiveSession internal constructor(
                 VoiceCommands.isCancelTask(full) -> {
                     // A subsequent audio chunk can complete “দাঁড়াও, ব্যাটারি খোলো”.
                     // Cancel pending actions now, but keep the stream open for that correction.
-                    interruptTask()
+                    interruptTask(preserveSpeech = speechActive)
                     cancelOnly = true
+                    userText.clear()
                     userText.append(full)
                     SessionStore.event("notice", "কাজ থেমেছে। নতুন নির্দেশ দিন।")
                     return

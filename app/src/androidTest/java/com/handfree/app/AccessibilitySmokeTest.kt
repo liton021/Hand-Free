@@ -14,6 +14,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.accessibility.AccessibilityDevice
+import com.handfree.app.accessibility.Demonstration
+import com.handfree.app.agent.Bounds
+import com.handfree.app.agent.TargetGrid
+import com.handfree.app.agent.LiveRoute
+import com.handfree.app.agent.GOOGLE_LIVE
+import com.handfree.app.data.SettingsStore
+import kotlinx.serialization.json.*
 import com.handfree.app.agent.ActionApproval
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.ScreenSnapshot
@@ -59,7 +66,7 @@ class AccessibilitySmokeTest {
     }
 
     @After fun disconnectService() {
-        instrumentation.runOnMainSync { SessionStore.finish() }
+        instrumentation.runOnMainSync { Demonstration.discard(); SessionStore.finish() }
         if (::automation.isInitialized) {
             shell("settings put secure enabled_accessibility_services null")
             shell("settings put secure accessibility_enabled 0")
@@ -338,6 +345,164 @@ class AccessibilitySmokeTest {
         val afterSend = waitForSnapshot("The approved message was not sent") { screen -> screen.nodes.any { it.label == "Message sent in fixture" } }
         val repeated = withContext(Dispatchers.Main) { native.act(freshAction, afterSend, freshApproval) }
         assertFalse(repeated.success)
+    }
+
+    private fun precisionFixture(): ScreenSnapshot {
+        val test = instrumentation.context
+        test.startActivity(Intent().setClassName(test.packageName, ScreenFixtureActivity::class.java.name)
+            .putExtra("precision", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        waitForSnapshot("Precision fixture missing") { s -> s.nodes.any { it.label == "Canvas ready" } && s.nodes.any { it.slider != null } }
+        automation.waitForIdle(450, 5_000)
+        return waitForSnapshot("Canvas missing") { s -> s.nodes.any { it.label == "Precision canvas" } }
+    }
+
+    @Test fun nativeSliderGridTwoFingerZoomAndConstrainedDrag() = runBlocking {
+        val first = precisionFixture()
+        val service = HandFreeAccessibilityService.current!!
+        val level = first.nodes.single { it.slider != null }
+        assertEquals(15, level.slider!!.percentage)
+        val progress = DeviceAction("set_progress", "fixture level", level.id, percent = 55f)
+        suspend fun approved(action: DeviceAction, screen: ScreenSnapshot) {
+            val approval = ActionApproval.request(action, screen, SystemClock::elapsedRealtime) { true }
+            val result = withContext(Dispatchers.Main) { service.act(action, screen, approval) }
+            assertTrue("${action.kind}: ${result.message}", result.success)
+        }
+        assertFalse(withContext(Dispatchers.Main) { service.act(progress, first) }.success)
+        approved(progress, first)
+        val ready = waitForSnapshot("Slider readback failed") { it.nodes.any { n -> n.slider?.percentage == 55 } }
+        val canvas = ready.nodes.single { it.label == "Precision canvas" }
+        val grid = TargetGrid(ready, canvas.bounds, SystemClock.elapsedRealtime())
+        assertTrue(withContext(Dispatchers.Main) { service.showGrid(grid) })
+        waitFor("First grid did not render") { service.matchesGrid(grid) }
+        val detail = checkNotNull(grid.zoom(5, SystemClock.elapsedRealtime()))
+        assertTrue(withContext(Dispatchers.Main) { service.showGrid(detail) })
+        waitFor("Nested grid did not render") { service.matchesGrid(detail) }
+        assertFalse(service.matchesGrid(grid))
+        withContext(Dispatchers.Main) { service.clearNumbers() }
+        automation.waitForIdle(350, 4000)
+        for ((kind, expected) in listOf("zoom_in" to "Zoomed in", "zoom_out" to "Zoomed out", "drag" to "Dragged right")) {
+            val before = capture()
+            val node = before.nodes.single { it.label == "Precision canvas" }
+            val cy = (node.bounds.top + node.bounds.bottom) / (2f * before.height)
+            val action = if (kind == "drag") DeviceAction(kind, expected, node.id, startX = .42f, startY = cy, endX = .55f, endY = cy)
+                else DeviceAction(kind, expected, node.id)
+            assertFalse(withContext(Dispatchers.Main) { service.act(action, before) }.success)
+            approved(action, before)
+            waitForSnapshot("Motion was not received: $kind") { it.nodes.any { n -> n.label == expected } }
+            automation.waitForIdle(300, 4000)
+        }
+        assertFalse(withContext(Dispatchers.Main) { service.showGrid(grid) })
+    }
+
+    @Test fun teachingIsReadOnlyAndRequiresAReviewedResult() = runBlocking {
+        val store = SettingsStore(context)
+        val original = store.library()
+        withContext(Dispatchers.Main) { SessionStore.finish(); Demonstration.start() }
+        val before = precisionFixture()
+        val service = HandFreeAccessibilityService.current!!
+        val button = before.nodes.single { it.label == "Battery" }
+        withContext(Dispatchers.Main) {
+            assertFalse(service.act(DeviceAction("tap", "Battery", button.id), before).success)
+            assertTrue(runCatching { service.captureImage(before, live = true) }.isFailure)
+        }
+        shell("input tap ${(button.bounds.left + button.bounds.right) / 2} ${(button.bounds.top + button.bounds.bottom) / 2}")
+        waitForSnapshot("User tap did not arrive") { s -> s.nodes.any { it.label == "Battery saver" } }
+        waitFor("No confirmed demonstration step") { Demonstration.draft.value?.steps?.size == 1 }
+        withContext(Dispatchers.Main) { Demonstration.stop() }
+        val path = checkNotNull(Demonstration.draft.value)
+        assertEquals("Battery saver", path.steps.single().expected)
+        assertFalse(SessionStore.state.value.active)
+        assertEquals(original, store.library())
+        try {
+            store.updateLibrary { it.teach("Battery fixture", path) }
+            withContext(Dispatchers.Main) { Demonstration.discard() }
+            val saved = SettingsStore(context).library().paths.getValue("Battery fixture")
+            assertNotNull(saved.next(before, path.version, path.language, 0))
+            assertNull(saved.next(before, path.version + 1, path.language, 0))
+        } finally { store.updateLibrary { original } }
+        Unit
+    }
+
+    @Test fun providerSwitchStartsCleanAndRespectsScreenPermissions() = runBlocking {
+        val first = SimulatedLive(instrumentation.context.assets)
+        val next = SimulatedLive(instrumentation.context.assets)
+        first.allowWake.complete(Unit)
+        val fallback = LiveRoute("https://backup.invalid", "fixture-alternate", "alternate", screen = false, authorized = true, tested = true)
+        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveRoutes = listOf(fallback),
+            allowMedia = true, allowLibrary = true, liveScreenFrames = false)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, settings, AccessibilityDevice(), SessionStore::finish, connect = { url, key ->
+                if (url == GOOGLE_LIVE) first.connect(url, key) else {
+                    check(url == fallback.url && key == "fixture-alternate")
+                    next.open()
+                }
+            }, pcmSource = first::read).run()
+        }
+        try {
+            withTimeout(15_000) {
+                assertTrue(first.setup.await().contains("edit_media"))
+                first.receive("""{"setupComplete":{}}""")
+                first.audio.await()
+                first.receive("""{"sessionResumptionUpdate":{"resumable":true,"newHandle":"handle-for-google"}}""")
+                first.speech("START"); first.transcript("fixture-private-goal"); first.speech("END")
+                first.receive("""{"serverContent":{"turnComplete":true}}""")
+                first.fail(429)
+                val raw = next.setup.await()
+                val setup = Json.parseToJsonElement(raw).jsonObject.getValue("setup").jsonObject
+                assertFalse("tools" in setup)
+                assertEquals("models/alternate", setup.getValue("model").jsonPrimitive.content)
+                assertFalse(raw.contains("fixture-") || raw.contains("handle-for-google"))
+                next.receive("""{"setupComplete":{}}""")
+                next.audio.await()
+                next.call("late", "perform_action", """{"kind":"home","description":"old"}""")
+                assertTrue(next.result("late").contains("Rejected"))
+                next.speech("START"); next.transcript("read screen"); next.speech("END")
+                next.call("read", "get_screen")
+                assertTrue(next.result("read").contains("does not permit"))
+                next.call("notes", "library", """{"operation":"list"}""")
+                assertTrue(next.result("notes").contains("does not permit"))
+                assertFalse(next.frame.isCompleted)
+                assertEquals(1, next.connections)
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun thirtyCorrectionsCannotReuseCallsOrLateApprovals() = runBlocking {
+        val initial = precisionFixture()
+        val peer = SimulatedLive(instrumentation.context.assets)
+        peer.allowWake.complete(Unit)
+        val store = SettingsStore(context)
+        val original = store.library()
+        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, settings, AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
+        }
+        try {
+            withTimeout(35_000) {
+                peer.setup.await(); peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                repeat(30) { i ->
+                    peer.speech("START"); peer.transcript("পাঁচ সেকেন্ড অপেক্ষা করো"); peer.speech("END")
+                    peer.call("wait$i", "perform_action", """{"kind":"wait","wait_ms":5000,"description":"অপেক্ষা"}""")
+                    SessionStore.state.first { it.phase == SessionPhase.Acting }
+                    peer.speech("START"); peer.receive("""{"serverContent":{"interrupted":true}}""")
+                    peer.transcript("দাঁড়াও"); peer.speech("END")
+                    peer.call("old$i", "perform_action", """{"kind":"home","description":"old"}""")
+                    assertTrue(peer.result("old$i").contains("Cancelled"))
+                }
+                peer.speech("START"); peer.transcript("মনে রাখো"); peer.speech("END")
+                peer.call("remember", "library", """{"operation":"remember","name":"fixture","value":"নীল"}""")
+                val stale = SessionStore.state.first { it.approvalId != null }.approvalId!!
+                peer.receive("""{"toolCallCancellation":{"ids":["remember"]}}""")
+                SessionStore.state.first { it.approvalId == null }
+                withContext(Dispatchers.Main) { SessionStore.resolveApproval(stale, true) }
+                peer.transcript("হ্যাঁ")
+                peer.call("old0", "perform_action", """{"kind":"home","description":"old"}""")
+                assertTrue(peer.result("old0").contains("Cancelled"))
+                assertEquals(original, store.library())
+                assertTrue(initial.sameWindowAs(capture()))
+            }
+        } finally { job.cancelAndJoin(); store.updateLibrary { original } }
+        Unit
     }
 
     private fun findOverlay(text: String, byDescription: Boolean = false, click: Boolean = false): Boolean {

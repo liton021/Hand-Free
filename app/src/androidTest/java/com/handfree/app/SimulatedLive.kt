@@ -40,9 +40,15 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
 
     suspend fun connect(url: String, key: String): LiveConnection {
         check(url.startsWith("wss://generativelanguage.googleapis.com/") && key == "fixture-key")
+        return open()
+    }
+
+    fun open(): LiveConnection {
         connections++
         return LiveConnection(this, events)
     }
+
+    fun fail(status: Int) { events.trySend(LiveTransportEvent.Failed(java.io.IOException("fixture"), status, 30)).getOrThrow() }
 
     fun receive(json: String) { events.trySend(LiveTransportEvent.Message(json)).getOrThrow() }
     fun speech(type: String) = receive("""{"voiceActivity":{"type":"ACTIVITY_$type"}}""")

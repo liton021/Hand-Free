@@ -299,7 +299,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 action.kind == "launch_app" -> performLaunch(action)
                 action.kind == "open_url" -> performOpenUrl(action)
                 else -> {
-                    delay(1200)
+                    delay(action.waitMillis?.toLong() ?: 1200L)
                     ActionResult(true, "Waited for the screen to settle.")
                 }
             }
@@ -583,6 +583,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     /** Global system navigation does not need a full UI-tree read first. */
     fun performGlobal(action: DeviceAction): ActionResult {
+        if (SessionStore.state.value.phase == SessionPhase.Teaching) return ActionResult(false, "Demonstration is read-only.")
         if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Session stopped.")
         if (!isAccessibilityEnabled()) return ActionResult(false,
             "Accessibility is not working. Ask the user to turn Hand Free off and on in Android Settings → Accessibility.")
@@ -600,6 +601,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     /** Launching a launchable package is validated by package name, not a screen node. */
     fun performLaunch(action: DeviceAction): ActionResult {
+        if (SessionStore.state.value.phase == SessionPhase.Teaching) return ActionResult(false, "Demonstration is read-only.")
         if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Session stopped.")
         if (apps.isEmpty()) refreshApps()
         if (!isAccessibilityEnabled()) return ActionResult(false,

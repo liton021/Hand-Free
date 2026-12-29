@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
+import android.view.MotionEvent;
+import android.widget.SeekBar;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
@@ -28,6 +30,44 @@ public class ScreenFixtureActivity extends Activity {
         TextView status = new TextView(this);
         status.setText("Visible test screen");
         screen.addView(status);
+
+        if (getIntent().getBooleanExtra("precision", false)) {
+            status.setText("Canvas ready");
+            Button battery = new Button(this);
+            battery.setText("Battery");
+            battery.setAllCaps(false);
+            battery.setOnClickListener(v -> status.setText("Battery saver"));
+            screen.addView(battery);
+            SeekBar level = new SeekBar(this);
+            level.setMax(100);
+            level.setProgress(15);
+            level.setContentDescription("Level");
+            screen.addView(level, new LinearLayout.LayoutParams(-1, 160));
+            View canvas = new View(this) {
+                private float start, span;
+                private boolean pinch;
+                @Override public boolean onTouchEvent(MotionEvent event) {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        start = event.getX();
+                        pinch = false;
+                    } else if (event.getPointerCount() == 2) {
+                        float width = Math.abs(event.getX(0) - event.getX(1));
+                        if (!pinch) { pinch = true; span = width; }
+                        if (Math.abs(width - span) > 35) status.setText(width > span ? "Zoomed in" : "Zoomed out");
+                    } else if (action == MotionEvent.ACTION_UP && !pinch && event.getX() > start + 30) {
+                        status.setText("Dragged right");
+                    }
+                    return true;
+                }
+            };
+            canvas.setBackgroundColor(0xffd9e6fe);
+            canvas.setContentDescription("Precision canvas");
+            canvas.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            screen.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1f));
+            setContentView(screen);
+            return;
+        }
 
         EditText password = new EditText(this);
         password.setHint("Test password");

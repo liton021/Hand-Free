@@ -41,6 +41,7 @@ data class DeviceAction(
     val url: String? = null,
     @SerialName("scroll_amount") val scrollAmount: Float? = null,
     val percent: Float? = null,
+    @SerialName("wait_ms") val waitMillis: Int? = null,
 ) {
     val isNavigation: Boolean get() = kind in navigationKinds
     val usesScreen: Boolean get() = !isNavigation && kind !in setOf("launch_app", "open_url", "wait")
@@ -48,6 +49,7 @@ data class DeviceAction(
     fun validationError(): String? = when {
         description.isBlank() || description.length > 240 -> "Briefly describe the intended action (maximum 240 characters)."
         kind !in kinds -> "Unsupported action: $kind"
+        waitMillis != null && (kind != "wait" || waitMillis !in 200..5000) -> "Only wait accepts wait_ms, 200 through 5000."
         kind in targetedKinds && nodeId == null -> "A current node_id is required."
         nodeId != null && kind != "scroll" && kind !in targetedKinds -> "This action does not accept a node_id."
         nodeId != null && nodeId < 1 -> "Invalid node_id."

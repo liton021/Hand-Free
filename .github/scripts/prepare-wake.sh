@@ -39,3 +39,10 @@ CHECKSUM
 python3 -m venv "$work/venv"
 "$work/venv/bin/pip" install --quiet --only-binary=:all: piper-tts==1.9.3 sentencepiece==0.2.1 numpy
 "$work/venv/bin/python" -u .github/scripts/wake-samples.py "$work" "$model" "$out"
+
+# A disposable test pattern with a silent AAC track for MP4 trim/mute checks.
+"$work/venv/bin/pip" install --quiet --only-binary=:all: imageio-ffmpeg==0.6.0
+ffmpeg=$("$work/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+"$ffmpeg" -nostdin -loglevel error -f lavfi -i testsrc2=size=320x240:rate=24 \
+    -f lavfi -i anullsrc=r=44100:cl=mono -t 3 -c:v libx264 -pix_fmt yuv420p -preset ultrafast \
+    -g 12 -c:a aac -movflags +faststart -y "$out/test-assets/edit-test.mp4"
