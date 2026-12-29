@@ -55,6 +55,7 @@ class AccessibilitySmokeTest {
         if (::automation.isInitialized) {
             shell("settings put secure enabled_accessibility_services null")
             shell("settings put secure accessibility_enabled 0")
+            waitFor("Previous Accessibility service did not unbind") { HandFreeAccessibilityService.current == null }
         }
     }
 
@@ -287,7 +288,9 @@ class AccessibilitySmokeTest {
 
     private fun capture(): ScreenSnapshot {
         val snapshot = AtomicReference<ScreenSnapshot>()
-        instrumentation.runOnMainSync { snapshot.set(HandFreeAccessibilityService.current!!.capture()) }
+        instrumentation.runOnMainSync {
+            snapshot.set(HandFreeAccessibilityService.current?.capture() ?: ScreenSnapshot("unavailable", emptyList()))
+        }
         return snapshot.get()
     }
 
@@ -309,7 +312,11 @@ class AccessibilitySmokeTest {
             SystemClock.sleep(150)
             snapshot = capture()
         }
-        assertTrue("$message: ${snapshot.packageName}; ${snapshot.note}; ${snapshot.nodes.take(3).map { it.label }}", condition(snapshot))
+        if (!condition(snapshot)) {
+            shell("mkdir -p /sdcard/Download/hand-free-screenshots")
+            shell("screencap -p /sdcard/Download/hand-free-screenshots/fixture-failure.png")
+            fail("$message: ${snapshot.packageName}; ${snapshot.note}; ${snapshot.nodes.take(3).map { it.label }}")
+        }
         return snapshot
     }
 

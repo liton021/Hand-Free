@@ -14,20 +14,24 @@ class WakeDetectorTest {
         WakeDetector(instrumentation.targetContext.assets).use { detector ->
             val pcm = ByteArray(1280)
             repeat(50) { assertFalse(detector.heardCall(pcm, pcm.size)) }
-            val detections = listOf(120, 145, 170).count { rate ->
+            fun heard(filename: String): Boolean {
                 detector.reset()
                 var detected = false
-                instrumentation.context.assets.open("wake-$rate.pcm").use { samples ->
+                instrumentation.context.assets.open(filename).use { samples ->
                     while (true) {
                         val read = samples.read(pcm)
                         if (read <= 0) break
                         if (detector.heardCall(pcm, read)) detected = true
                     }
                 }
-                detected
+                return detected
             }
-            android.util.Log.i("HandFree", "Synthetic wake positives: $detections / 3")
-            assertTrue("None of the three synthetic Hey Jarvis utterances detected", detections > 0)
+            val speakers = 0..5
+            val positives = speakers.count { heard("wake-$it.pcm") }
+            val falseWakes = speakers.count { heard("negative-$it.pcm") } + speakers.count { heard("ordinary-$it.pcm") }
+            android.util.Log.i("HandFree", "Synthetic wake positives: $positives / 6, false wakes: $falseWakes / 12")
+            assertEquals("Unrelated speech woke the detector", 0, falseWakes)
+            assertTrue("Only $positives of six synthetic Hey Jarvis speakers detected", positives >= 4)
         }
     }
 }
