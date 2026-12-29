@@ -18,6 +18,8 @@ import com.handfree.app.agent.LiveCloseDisposition
 import com.handfree.app.agent.LiveConnection
 import com.handfree.app.agent.LiveConnectException
 import com.handfree.app.agent.LiveControl
+import com.handfree.app.agent.LiveRouter
+import com.handfree.app.agent.routes
 import com.handfree.app.agent.LiveFrameBudget
 import com.handfree.app.agent.LiveFunctionCall
 import com.handfree.app.agent.LiveMemory
@@ -79,12 +81,18 @@ class GeminiLiveSession internal constructor(
     private val settings: AppSettings,
     private val device: AccessibilityDevice,
     private val onStop: () -> Unit,
-    private val connect: suspend (String, String) -> LiveConnection = LiveTransport()::connect,
+    private val connect: (suspend (String, String) -> LiveConnection)? = null,
     // A supplied PCM source owns its audio IO. Android production sessions use AudioRecord/AudioTrack.
     private val pcmSource: (suspend (ByteArray) -> Int)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val memory = LiveMemory()
+    private val transport = LiveTransport()
+    private val router = LiveRouter(settings.routes())
+    private val route get() = router.current
+    private val screensEnabled get() = !settings.voiceOnly && route.screen
+    private val framesEnabled get() = screensEnabled && settings.liveScreenFrames && route.frames
+    private var omitHandoff = false
     private val json = Json { ignoreUnknownKeys = true }
     private val paused = MutableStateFlow(false)
     private val standby = MutableStateFlow(settings.liveWakeWord)
@@ -149,6 +157,7 @@ class GeminiLiveSession internal constructor(
         val closeReason: String = "",
         val failure: Throwable? = null,
         val statusCode: Int? = null,
+        val retrySeconds: Long? = null,
         val rotate: Boolean = false,
         val useHandleOnRotate: Boolean = true,
         val error: ProviderException? = null,
@@ -198,6 +207,23 @@ class GeminiLiveSession internal constructor(
 
     // ---- WebSocket session lifecycle ---------------------------------------------------------
 
+    private fun switchRoute(retry: Long? = null): Boolean {
+        if (paused.value || standby.value || !SessionStore.state.value.active ||
+            !router.next(SystemClock.elapsedRealtime(), retry ?: 60)) return false
+        val destination = route
+        forceFresh = true
+        resumptionHandle = null
+        lastUsageTotal = 0
+        wakeAt = null
+        micEpoch++
+        control.invalidate()
+        omitHandoff = !destination.handoff
+        if (omitHandoff) memory.discardTask()
+        SessionStore.phase(SessionPhase.Connecting)
+        SessionStore.event("notice", "সংযোগ বদলেছে: ${destination.host} · ${destination.model}। শুনছি দেখলে আবার নির্দেশ দিন।")
+        return true
+    }
+
     private suspend fun connectionLoop() {
         var retries = 0
         while (currentCoroutineContext().isActive) {
@@ -209,12 +235,19 @@ class GeminiLiveSession internal constructor(
             SessionStore.phase(SessionPhase.Connecting)
             lastConnectionAt = SystemClock.elapsedRealtime()
             val connection = try {
-                withTimeoutOrNull(12_000) { connect(LIVE_ENDPOINT, settings.googleLiveKey) }
+                withTimeoutOrNull(route.timeoutSeconds * 1_000L) {
+                    connect?.invoke(route.url, route.key) ?: transport.openProfile(route)
+                }
                     ?: throw LiveConnectException(null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                when ((error as? LiveConnectException)?.status) {
+                val failure = error as? LiveConnectException
+                if (failure?.status in listOf(400, 401, 403, 404, 429) || retries >= 1 || failure?.retrySeconds != null) {
+                    if (switchRoute(failure?.retrySeconds)) { retries = 0; continue }
+                    if (failure?.retrySeconds != null) throw ProviderException("Live সেবা ব্যস্ত। ${failure.retrySeconds} সেকেন্ড পরে চেষ্টা করুন।")
+                }
+                when (failure?.status) {
                     400, 401, 403, 404 -> throw ProviderException("Gemini Live সংযোগ প্রত্যাখ্যাত। Google API key ও অনুমতি পরীক্ষা করুন।")
                     429 -> throw ProviderException("Gemini Live-এর ব্যবহারের সীমা শেষ। পরে আবার চেষ্টা করুন।")
                 }
@@ -239,14 +272,15 @@ class GeminiLiveSession internal constructor(
                 lastUsageTotal = 0
             }
             val setup = LiveProtocol.setup(
-                model = settings.liveModel,
-                systemPrompt = liveSystemPrompt(includeHandoff = !useResume),
+                model = route.model,
+                systemPrompt = liveSystemPrompt(includeHandoff = !useResume && !omitHandoff),
                 voice = settings.googleLiveVoice,
                 contextTokens = settings.liveContextTokens,
                 summaryTokens = settings.liveSummaryTokens,
                 resumptionHandle = if (useResume) resumptionHandle else null,
             )
             activeConnection = connection
+            omitHandoff = false
             requestedRestart = false
             speechActive = false
             cancelOnly = false
@@ -265,6 +299,7 @@ class GeminiLiveSession internal constructor(
                     lastUsageTotal = 0
                 }
                 retries++
+                if (retries > 1 && switchRoute()) { retries = 0; continue }
                 if (retries > LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
                     throw ProviderException("Gemini Live সেশনে সংযোগ করা যায়নি। ইন্টারনেট ও API কী দেখুন।")
                 }
@@ -296,7 +331,10 @@ class GeminiLiveSession internal constructor(
                 retries = 0
                 continue
             }
-            if (outcome.error != null) throw outcome.error
+            if (outcome.error != null) {
+                if (switchRoute()) { retries = 0; continue }
+                throw outcome.error
+            }
             if (outcome.rotate) {
                 retries = 0
                 forceFresh = !outcome.useHandleOnRotate || resumptionHandle.isNullOrBlank() ||
@@ -318,6 +356,10 @@ class GeminiLiveSession internal constructor(
             if (outcome.setupReceived && SystemClock.elapsedRealtime() - startedAt > 10_000L) retries = 0
             retries++
             if (outcome.failure != null || outcome.statusCode != null) {
+                if (outcome.statusCode in listOf(400, 401, 403, 404, 429) || retries > 1 || outcome.retrySeconds != null) {
+                    if (switchRoute(outcome.retrySeconds)) { retries = 0; continue }
+                    if (outcome.statusCode == 429 || outcome.retrySeconds != null) throw ProviderException("সেবার সীমা শেষ। পরে চেষ্টা করুন।")
+                }
                 if (outcome.statusCode == 401 || outcome.statusCode == 403 || outcome.statusCode == 404) {
                     throw ProviderException("Gemini Live API key, model বা অনুমতি সঠিক নয়।")
                 }
@@ -333,6 +375,10 @@ class GeminiLiveSession internal constructor(
                 continue
             }
             val disposition = LiveRotationPolicy.classifyClose(outcome.closeCode ?: 1000, outcome.closeReason)
+            if ((retries > 1 || (disposition == LiveCloseDisposition.Fatal && !useResume)) && switchRoute()) {
+                retries = 0
+                continue
+            }
             if (disposition == LiveCloseDisposition.Fatal) {
                 if (useResume && retries <= LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
                     // An expired resumption handle can look like a protocol close; retry fresh with the brief.
@@ -387,7 +433,7 @@ class GeminiLiveSession internal constructor(
                             lastActivity = SystemClock.elapsedRealtime()
                             canSendRealtime = !paused.value
                             announced = true
-                            SessionStore.event("notice", "Gemini Live সংযুক্ত · ${SystemClock.elapsedRealtime() - lastConnectionAt} ms")
+                            SessionStore.event("notice", "${route.host} · ${route.model} · ${SystemClock.elapsedRealtime() - lastConnectionAt} ms")
                             SessionStore.phase(SessionPhase.Listening)
                             continue
                         }
@@ -423,6 +469,7 @@ class GeminiLiveSession internal constructor(
                         setupReceived = setupReady,
                         failure = event.error,
                         statusCode = event.statusCode,
+                        retrySeconds = event.retrySeconds,
                     )
                 }
             }
@@ -604,6 +651,7 @@ class GeminiLiveSession internal constructor(
     }
 
     private suspend fun executeTool(call: LiveFunctionCall, ticket: LiveControl.Ticket): String {
+        if (!screensEnabled) return "This profile does not permit screen access or device control."
         if (showingNumbers && SystemClock.elapsedRealtime() - numbersShownAt >= NumberedControls.LIFETIME) hideNumbers()
         return when (call.name) {
             "numbered_controls" -> {
@@ -809,7 +857,7 @@ class GeminiLiveSession internal constructor(
     // ---- Screen frames -----------------------------------------------------------------------
 
     private suspend fun screenLoop() {
-        if (!settings.liveScreenFrames || android.os.Build.VERSION.SDK_INT < 30) return
+        if (!settings.liveScreenFrames || settings.voiceOnly || android.os.Build.VERSION.SDK_INT < 30) return
         while (currentCoroutineContext().isActive) {
             try {
                 if (canShareFrame() && frames.due(SystemClock.elapsedRealtime(), changed = true)) {
@@ -864,7 +912,7 @@ class GeminiLiveSession internal constructor(
         }
     }
 
-    private fun canShareFrame() = !paused.value && !standby.value && canSendRealtime && !confirmingLocally &&
+    private fun canShareFrame() = framesEnabled && !paused.value && !standby.value && canSendRealtime && !confirmingLocally &&
         SessionStore.state.value.canUseScreen && SessionStore.state.value.approvalId == null
 
     // ---- Audio input/output ------------------------------------------------------------------
@@ -1181,7 +1229,9 @@ class GeminiLiveSession internal constructor(
         append(LIVE_SYSTEM_PROMPT.trimIndent())
         if (!settings.liveSpeakReplies) append("\nQuiet mode. Execute without narration. Keep any final caption or question to a single short line.")
         append("\nThe user's language preference is ${settings.language}; match the language the user speaks, defaulting to Bengali or English.")
-        if (settings.liveScreenFrames) {
+        if (!screensEnabled) {
+            append("\nScreen data and Android actions are disabled. Never use screen tools.")
+        } else if (framesEnabled) {
             append("\nLow-frame-rate screen frames arrive through realtime video input. Frames may lag the UI tree; call get_screen before acting whenever node IDs or exact labels matter.")
         } else {
             append("\nLive screen frames are disabled by the user; always call get_screen before acting or answering questions about this screen.")
@@ -1196,8 +1246,6 @@ class GeminiLiveSession internal constructor(
     }
 
     companion object {
-        private const val LIVE_ENDPOINT =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val MAX_AUDIO_QUEUE_BYTES = 768 * 1024L

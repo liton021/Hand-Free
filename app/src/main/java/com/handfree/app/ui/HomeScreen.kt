@@ -184,7 +184,7 @@ fun HomeScreen(
                             else -> "কাজ ও প্রয়োজন হলে ভিশন/কণ্ঠের API দিন"
                         }, settings.configured, onSettings)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
-                        SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি",
+                        if (!(settings.live && settings.voiceOnly)) SetupRow(Icons.Rounded.AccessibilityNew, "ফোনে কাজ করার অনুমতি",
                             AccessibilityState.label(accessibility), accessibility == AccessibilityStatus.Connected, onAccessibility)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Cloud)
                         SetupRow(Icons.Rounded.Mic, "মাইক্রোফোন", if (microphoneGranted) "অনুমতি দেওয়া আছে" else "কথা শোনার অনুমতি দিন", microphoneGranted, onMicrophone)

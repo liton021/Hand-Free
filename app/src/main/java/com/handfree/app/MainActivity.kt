@@ -24,6 +24,7 @@ import com.handfree.app.accessibility.AccessibilityState
 import com.handfree.app.accessibility.AccessibilityStatus
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.data.AppSettings
+import com.handfree.app.agent.routes
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.VoiceSessionService
@@ -82,11 +83,12 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { consentAction = null },
                     title = { Text("ফোনে কাজ করার অনুমতি") },
                     text = { Text(buildString {
-                        append("সক্রিয় সেশনে Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে, ট্যাপ করবে, লিখবে ও স্ক্রল করবে।\n\n")
+                        if (settings.live && settings.voiceOnly) append("স্ক্রিন পড়া ও নিয়ন্ত্রণ বন্ধ।\n\n") else append("সক্রিয় সেশনে Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে, ট্যাপ করবে, লিখবে ও স্ক্রল করবে।\n\n")
                         if (settings.live) {
                             if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ডাক শুনলে বা ‘আবার শুনুন’ চাপলে Live চালু হবে। ভুল ডাকেও চালু হতে পারে।\n\n")
-                            append("মাইকের সরাসরি অডিও, প্রয়োজনীয় স্ক্রিনের লেখা, বাটন ও অ্যাপের নাম Google Gemini Live-এ যাবে। ")
-                            append(if (settings.liveScreenFrames) "স্ক্রিনের ছবিও যাবে (সেকেন্ডে সর্বোচ্চ একটি)।" else "স্ক্রিনের ছবি পাঠানো বন্ধ আছে।")
+                            append("অডিও যাবে নির্বাচিত সেবায়। অনুমোদিত বিকল্পে স্বয়ংক্রিয়ভাবে সংযোগ বদলাতে পারে। ")
+                            append(settings.routes().joinToString { it.host })
+                            if (!settings.voiceOnly) append(if (settings.liveScreenFrames) "। স্ক্রিনের লেখা ও ছবি যেতে পারে (সেকেন্ডে সর্বোচ্চ একটি)।" else "। শুধু লেখা ও বাটনের তথ্য যেতে পারে।")
                         } else {
                             append("আপনার নির্দেশ, স্ক্রিনের লেখা ও অ্যাপের নাম নির্বাচিত মডেলে, প্রয়োজনে ছবি ভিশন সেবায় ও বক্তব্য TTS সেবায় যেতে পারে। ফোনের speech service-ও অনলাইনে কাজ করতে পারে।")
                         }
@@ -132,7 +134,7 @@ class MainActivity : ComponentActivity() {
         when {
             settings.live && !settings.configured -> editing = true
             !settings.disclosureAccepted -> withConsent("start")
-            accessibility != AccessibilityStatus.Connected -> openAccessibility()
+            !(settings.live && settings.voiceOnly) && accessibility != AccessibilityStatus.Connected -> openAccessibility()
             else -> requestMicrophone(true)
         }
     }

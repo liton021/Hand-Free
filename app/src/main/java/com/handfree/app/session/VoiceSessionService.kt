@@ -110,7 +110,7 @@ class VoiceSessionService : Service() {
     private suspend fun runSession() {
         val settings = SettingsStore(this).load()
         check(settings.disclosureAccepted) { "সেশন ব্যবহারের আগে তথ্য পাঠানোর সম্মতি দিন।" }
-        check(HandFreeAccessibilityService.connected.value) {
+        check((settings.live && settings.voiceOnly) || HandFreeAccessibilityService.connected.value) {
             if (AccessibilityState.isEnabledInSettings(this)) "Accessibility চালু দেখাচ্ছে, কিন্তু Hand Free-র service কাজ করছে না। Settings → Accessibility-তে Hand Free বন্ধ করে আবার চালু করুন।"
             else "ফোনের Accessibility settings থেকে Hand Free চালু করুন।"
         }

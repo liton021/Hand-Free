@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.handfree.app.agent.LiveRoute
 import java.net.URI
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -93,6 +94,10 @@ data class AppSettings(
     val liveContextTokens: Int = 65_000,
     val liveSummaryTokens: Int = 8_000,
     val liveScreenFrames: Boolean = true,
+    val liveRoutes: List<LiveRoute> = emptyList(),
+    val customFirst: Boolean = false,
+    val voiceOnly: Boolean = false,
+    val allowLibrary: Boolean = false,
     val browserDirectOpen: Boolean = true,
 ) {
     val configured: Boolean get() = configurationError() == null
@@ -127,6 +132,9 @@ data class AppSettings(
 
     fun liveConfigurationError(): String? {
         if (voiceEngine != VoiceEngine.GeminiLive) return null
+        if (liveRoutes.size > 6) return "সর্বোচ্চ ছয়টি বিকল্প সংযোগ রাখা যায়।"
+        liveRoutes.forEachIndexed { index, route -> route.error()?.let { return "সংযোগ ${index + 1}: $it" } }
+        if (liveRoutes.distinctBy { it.url to it.model }.size != liveRoutes.size) return "একই URL ও মডেল দুবার দেওয়া হয়েছে।"
         if (googleLiveKey.trim().any { it.code !in 33..126 }) return "Google API key পরীক্ষা করুন।"
         val model = liveModel.trim().removePrefix("models/")
         if (model.isBlank()) return "Live model ID দিন।"
@@ -138,7 +146,7 @@ data class AppSettings(
     }
 
     fun configurationError(): String? {
-        if (live) return liveConfigurationError() ?: if (googleLiveKey.isBlank()) "Gemini Live-এর জন্য Google API key দিন।" else null
+        if (live) return liveConfigurationError() ?: if (googleLiveKey.isBlank() && !(customFirst && liveRoutes.isNotEmpty())) "Gemini Live-এর জন্য Google API key দিন।" else null
         for (role in ModelRole.entries) {
             val connection = connection(role)
             if (role != ModelRole.Agent && connection.useAgentKey && !canShareAgentKey(connection)) {

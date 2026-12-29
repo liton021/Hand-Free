@@ -18,7 +18,7 @@ import okio.ByteString
 sealed interface LiveTransportEvent {
     data class Message(val text: String) : LiveTransportEvent
     data class Closed(val code: Int, val reason: String) : LiveTransportEvent
-    data class Failed(val error: Throwable, val statusCode: Int?) : LiveTransportEvent
+    data class Failed(val error: Throwable, val statusCode: Int?, val retrySeconds: Long? = null) : LiveTransportEvent
 }
 
 class LiveConnection internal constructor(
@@ -38,7 +38,17 @@ class LiveConnection internal constructor(
 }
 
 class LiveTransport(private val client: OkHttpClient = defaultClient()) {
-    suspend fun connect(url: String, googleKey: String? = null): LiveConnection = suspendCancellableCoroutine { continuation ->
+    suspend fun connect(url: String, googleKey: String? = null): LiveConnection {
+        if (googleKey != null) require(url == GOOGLE_LIVE)
+        return open(url, googleKey, "x-goog-api-key")
+    }
+
+    suspend fun openProfile(route: LiveRoute): LiveConnection {
+        require(route.error() == null)
+        return open(route.url, route.key, route.header)
+    }
+
+    private suspend fun open(url: String, key: String?, headerName: String): LiveConnection = suspendCancellableCoroutine { continuation ->
         val channel = Channel<LiveTransportEvent>(128)
         val httpUrl = when {
             url.startsWith("wss://") -> "https://" + url.removePrefix("wss://")
@@ -46,10 +56,7 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             else -> url
         }
         val request = Request.Builder().url(httpUrl).apply {
-            if (googleKey != null) {
-                require(httpUrl == "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
-                header("x-goog-api-key", googleKey)
-            }
+            if (key != null) header(headerName, if (headerName == "Authorization") "Bearer $key" else key)
         }.build()
         val webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -79,8 +86,9 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (continuation.isActive) continuation.resumeWithException(LiveConnectException(response?.code))
-                channel.trySend(LiveTransportEvent.Failed(t, response?.code))
+                val retry = response?.header("Retry-After")?.let(::retrySeconds)
+                if (continuation.isActive) continuation.resumeWithException(LiveConnectException(response?.code, retry))
+                channel.trySend(LiveTransportEvent.Failed(t, response?.code, retry))
                 channel.close()
             }
         })
@@ -91,6 +99,10 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
     }
 
     companion object {
+        fun retrySeconds(value: String): Long? = value.toLongOrNull() ?: runCatching {
+            val time = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            (time.toEpochSecond() - System.currentTimeMillis() / 1000 + 1).coerceAtLeast(1)
+        }.getOrNull()
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -103,4 +115,4 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
     }
 }
 
-class LiveConnectException(val status: Int?) : Exception("Live WebSocket handshake failed")
+class LiveConnectException(val status: Int?, val retrySeconds: Long? = null) : Exception("Live WebSocket handshake failed")

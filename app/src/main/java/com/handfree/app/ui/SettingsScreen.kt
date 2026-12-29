@@ -135,7 +135,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
 
             } else {
                 Text("কথা শুনে ফোনে কাজ", fontSize = 24.sp, fontWeight = FontWeight.Medium)
-                Text("একটি Google সংযোগে মাইকের অডিও, স্ক্রিনের তথ্য ও কাজের ফল যাবে। আলাদা ভিশন বা কণ্ঠের key লাগবে না।", color = Slate, lineHeight = 22.sp)
+                Text("নির্বাচিত Live সেবায় অডিও, স্ক্রিনের তথ্য ও কাজের ফল যাবে। Google ডিফল্ট। নিজস্ব সংযোগ নিচে যোগ করুন।", color = Slate, lineHeight = 22.sp)
                 OutlinedTextField(draft.googleLiveKey, { draft = draft.copy(liveKey = it); error = null },
                     label = { Text("Google API key") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-key"),
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
@@ -145,6 +145,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     } }, supportingText = { Text("ফোনে Android Keystore দিয়ে এনক্রিপ্ট করা থাকে।") })
                 OutlinedTextField(draft.liveModel, { draft = draft.copy(liveModel = it); error = null }, label = { Text("Live model ID") },
                     singleLine = true, modifier = Modifier.fillMaxWidth().testTag("live-model"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
+                LiveProviders(draft) { draft = it; error = null }
                 Text("উত্তর", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(!draft.liveSpeakReplies, { draft = draft.copy(liveSpeakReplies = false) },
@@ -156,7 +157,9 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
                 SettingSwitch("Hey Jarvis বলে ডাকুন", "সেশন চালু করার পর ফোনেই ডাক শুনবে। ডাক শুনলে Google-এ সংযোগ হবে। ৩০ সেকেন্ড কাজ না থাকলে আবার অপেক্ষায় ফিরবে। মাইক চালু থাকায় ব্যাটারি খরচ বাড়তে পারে।",
                     draft.liveWakeWord, "live-wake") { draft = draft.copy(liveWakeWord = it) }
-                SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
+                SettingSwitch("স্ক্রিন নিয়ন্ত্রণ বন্ধ রাখুন", "শুধু কথা ও অনুমোদিত সরাসরি কাজ। Accessibility লাগবে না।", draft.voiceOnly) { draft = draft.copy(voiceOnly = it) }
+                SettingSwitch("নিজের স্মৃতি ও শেখানো কাজ", "অনুমোদিত তথ্য শুধু Google-এর সরাসরি Live সংযোগে ব্যবহার হবে।", draft.allowLibrary) { draft = draft.copy(allowLibrary = it) }
+                if (!draft.voiceOnly) SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
                     "Android 11+ এ সেকেন্ডে সর্বোচ্চ একটি ছবি। পাসওয়ার্ডের অংশ ঢেকে দেওয়া হয়। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।",
                     draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
                 OutlinedTextField(draft.googleLiveVoice, { draft = draft.copy(liveVoice = it); error = null }, label = { Text("Live voice") },
@@ -197,7 +200,8 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     invalid != null -> { error = "${invalid.label}: ${draft.connection(invalid).formatError()}"; role = invalid }
                     else -> error = onSave(draft.copy(disclosureAccepted = settings.disclosureAccepted &&
                         settings.voiceEngine == draft.voiceEngine && (!draft.live || (settings.liveScreenFrames == draft.liveScreenFrames &&
-                        settings.liveWakeWord == draft.liveWakeWord))))
+                         settings.liveWakeWord == draft.liveWakeWord && settings.voiceOnly == draft.voiceOnly &&
+                         settings.liveRoutes == draft.liveRoutes && settings.customFirst == draft.customFirst && settings.allowLibrary == draft.allowLibrary))))
                 }
             }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
                 Text(if (draft.live) "Live সেটিংস সেভ করুন" else "সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
@@ -207,7 +211,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
 }
 
 @Composable
-private fun SettingSwitch(title: String, detail: String, checked: Boolean, tag: String = "", onChange: (Boolean) -> Unit) {
+internal fun SettingSwitch(title: String, detail: String, checked: Boolean, tag: String = "", onChange: (Boolean) -> Unit) {
     Row {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontWeight = FontWeight.Medium)
