@@ -74,14 +74,16 @@ import kotlinx.serialization.json.intOrNull
  * change-gated screen frames, manual tool execution, and immediate session rotation with a compact
  * handoff brief.
  */
-class GeminiLiveSession(
+class GeminiLiveSession internal constructor(
     private val context: Context,
     private val settings: AppSettings,
     private val device: AccessibilityDevice,
     private val onStop: () -> Unit,
+    private val connect: suspend (String, String) -> LiveConnection = LiveTransport()::connect,
+    // A supplied PCM source owns its audio IO. Android production sessions use AudioRecord/AudioTrack.
+    private val pcmSource: (suspend (ByteArray) -> Int)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val transport = LiveTransport()
     private val memory = LiveMemory()
     private val json = Json { ignoreUnknownKeys = true }
     private val paused = MutableStateFlow(false)
@@ -160,7 +162,7 @@ class GeminiLiveSession(
                     detector = runCatching { WakeDetector(context.assets) }.getOrNull()
                         ?: throw ProviderException("ডাক শনাক্ত করার মডেল চালু হয়নি। সেটিংসে Hey Jarvis বন্ধ করে আবার চেষ্টা করুন।")
                 }
-                prepareAudio()
+                if (pcmSource == null) prepareAudio() else startRecording()
             }
             val controlJob = scope.launch { collectControls() }
             val playbackJob = scope.launch(Dispatchers.IO) { playbackLoop() }
@@ -207,7 +209,7 @@ class GeminiLiveSession(
             SessionStore.phase(SessionPhase.Connecting)
             lastConnectionAt = SystemClock.elapsedRealtime()
             val connection = try {
-                withTimeoutOrNull(12_000) { transport.connect(LIVE_ENDPOINT, settings.googleLiveKey) }
+                withTimeoutOrNull(12_000) { connect(LIVE_ENDPOINT, settings.googleLiveKey) }
                     ?: throw LiveConnectException(null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -442,6 +444,12 @@ class GeminiLiveSession(
         val approving = SessionStore.state.value.approvalId
         if (message.voiceActivity == "ACTIVITY_START" && approving == null) {
             if (activeToolJob?.isActive == true || modelTurnActive) interruptTask(preserveNumbers = true)
+            else {
+                // An old turn may be complete but still audible or have a cached target.
+                interruptPlayback()
+                lastToolScreen = null
+                control.invalidate()
+            }
             speechActive = true
             numberChoiceAllowed = false
             cancelOnly = false
@@ -477,7 +485,8 @@ class GeminiLiveSession(
             if (!paused.value && SessionStore.state.value.confirmation == null) SessionStore.partial(text.take(400))
         }
         if (!paused.value && approving == null && message.inputTranscription != null) {
-            if (showingNumbers && !modelTurnActive && !speechActive && userText.isEmpty()) numberChoiceAllowed = true
+            val newTranscript = !modelTurnActive && !speechActive && userText.isEmpty()
+            if (showingNumbers && newTranscript) numberChoiceAllowed = true
             appendChunk(userText, message.inputTranscription)
             val full = userText.toString().trim()
             when {
@@ -494,7 +503,7 @@ class GeminiLiveSession(
                 }
                 else -> {
                     cancelOnly = false
-                    if (!speechActive && control.waitingForSpeech) {
+                    if (!speechActive && (control.waitingForSpeech || newTranscript)) {
                         control.userSpoke()
                         suppressOutput = false
                     }
@@ -926,6 +935,10 @@ class GeminiLiveSession(
     @Synchronized
     private fun startRecording() {
         if (recording || paused.value || confirmingLocally) return
+        if (pcmSource != null) {
+            recording = true
+            return
+        }
         val recorder = record ?: return
         recorder.startRecording()
         recording = recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
@@ -972,13 +985,10 @@ class GeminiLiveSession(
                 delay(40)
                 continue
             }
-            val recorder = record
-            if (recorder == null) {
-                delay(60)
-                continue
-            }
             val read = try {
-                recorder.read(buffer, 0, buffer.size)
+                pcmSource?.invoke(buffer) ?: record?.read(buffer, 0, buffer.size) ?: -1
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 -1
             }

@@ -37,5 +37,5 @@ sha256sum -c <<CHECKSUM
 b471dc60d2d8335e819c393d196d6fbf792817f40051257b269878505bc9afb3  $work/test-voice.onnx.json
 CHECKSUM
 python3 -m venv "$work/venv"
-"$work/venv/bin/pip" install --quiet --only-binary=:all: piper-tts==1.9.3 sherpa-onnx==2.0.4 sentencepiece==0.2.1 numpy
+"$work/venv/bin/pip" install --quiet --only-binary=:all: piper-tts==1.9.3 sentencepiece==0.2.1 numpy
 "$work/venv/bin/python" -u .github/scripts/wake-samples.py "$work" "$model" "$out"

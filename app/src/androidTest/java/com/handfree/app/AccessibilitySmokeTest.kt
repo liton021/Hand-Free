@@ -13,17 +13,25 @@ import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.handfree.app.accessibility.HandFreeAccessibilityService
+import com.handfree.app.accessibility.AccessibilityDevice
 import com.handfree.app.agent.ActionApproval
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.ScreenSnapshot
+import com.handfree.app.data.AppSettings
+import com.handfree.app.data.VoiceEngine
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.SessionControl
+import com.handfree.app.voice.GeminiLiveSession
 import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -121,6 +129,63 @@ class AccessibilitySmokeTest {
                 assertTrue(runCatching { service.captureImage(screen, live = true) }.isFailure)
             }
         }
+    }
+
+    @Test fun liveLoopWakesStreamsCancelsAndAcceptsACorrection() = runBlocking {
+        val fixture = openFixture()
+        val search = fixture.nodes.first { it.editable && !it.password && it.label.contains("Search fixture") }
+        val peer = SimulatedLive(instrumentation.context.assets)
+        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveWakeWord = true)
+        val job = launch(Dispatchers.Main) {
+            SessionStore.begin(SessionPhase.Connecting)
+            GeminiLiveSession(context, settings, AccessibilityDevice(), onStop = SessionStore::finish,
+                connect = peer::connect, pcmSource = peer::read).run()
+        }
+        try {
+            withTimeout(30_000) {
+                SessionStore.state.first { it.phase == SessionPhase.Standby }
+                assertEquals(0, peer.connections)
+                assertTrue(capture().nodes.isEmpty())
+                peer.allowWake.complete(Unit)
+                val setup = peer.setup.await()
+                assertTrue(setup.contains("models/gemini-4-live"))
+                assertFalse(setup.contains("fixture-key"))
+                assertFalse(peer.audio.isCompleted || peer.frame.isCompleted)
+                peer.receive("""{"setupComplete":{}}""")
+                assertEquals("audio/pcm;rate=16000", peer.audio.await())
+                assertEquals("image/jpeg", peer.frame.await())
+                peer.speech("START")
+                peer.transcript("একটু অপেক্ষা করো")
+                peer.speech("END")
+                peer.call("wait", "perform_action", """{"kind":"wait","description":"অপেক্ষা করছি"}""")
+                SessionStore.state.first { it.phase == SessionPhase.Acting }
+                peer.speech("START")
+                peer.receive("""{"serverContent":{"interrupted":true}}""")
+                peer.transcript("দাঁড়াও")
+                peer.speech("END")
+                peer.call("stale", "perform_action", """{"kind":"home","description":"হোম"}""")
+                assertTrue(peer.result("stale").contains("Cancelled"))
+                peer.speech("START")
+                peer.transcript("সার্চে battery লেখো")
+                peer.speech("END")
+                peer.call("stale", "perform_action", """{"kind":"home","description":"হোম"}""")
+                assertTrue(peer.result("stale").contains("Rejected"))
+                peer.call("read", "get_screen")
+                val screen = peer.result("read")
+                assertTrue(screen.contains("Search fixture"))
+                assertFalse(screen.contains("MASK_THIS_PASSWORD") || screen.contains("864275"))
+                peer.call("correct", "perform_action",
+                    """{"kind":"type_text","node_id":${search.id},"description":"লিখছি","text":"battery"}""")
+                val result = peer.result("correct")
+                assertTrue(result.contains("accepted=true; effect=text_visible"))
+                assertTrue(capture().nodes.any { it.editable && it.label.contains("battery") })
+                SessionStore.requestPause()
+                peer.closed.await()
+                SessionStore.state.first { it.phase == SessionPhase.Paused }
+                assertTrue(capture().nodes.isEmpty())
+                assertEquals(1, peer.connections)
+            }
+        } finally { job.cancelAndJoin() }
     }
 
     @Test fun visibleNumberResolvesOnceAndPreservesApprovalRequirement() = runBlocking {
@@ -229,12 +294,18 @@ class AccessibilitySmokeTest {
                 assertTrue(Color.red(pixel) < 8 && Color.green(pixel) < 8 && Color.blue(pixel) < 8)
             }
         } finally { bitmap.recycle() }
-        val list = before.nodes.first { it.label == "Gesture-only list" }
+        // The screenshot temporarily hides the assistant, then restores its window. Let
+        // Android rebuild its accessibility cache before choosing the next action's node.
+        automation.waitForIdle(400, 5_000)
+        val ready = waitForSnapshot("List unavailable after frame capture") { current ->
+            current.sameWindowAs(before) && current.nodes.any { it.label == "Gesture-only list" }
+        }
+        val list = ready.nodes.first { it.label == "Gesture-only list" }
         val action = DeviceAction("scroll", "একটু নিচে", list.id, direction = "down", scrollAmount = .15f)
-        val result = withContext(Dispatchers.Main) { service.act(action, before) }
+        val result = withContext(Dispatchers.Main) { service.act(action, ready) }
         assertTrue(result.message, result.success)
         val after = waitForSnapshot("Short scroll did not move list") { s -> s.nodes.any { it.label == "List scrolled" } }
-        val anchor = before.nodes.first { it.label == "List item 3" }
+        val anchor = ready.nodes.first { it.label == "List item 3" }
         val delta = anchor.bounds.top - after.nodes.first { it.label == anchor.label }.bounds.top
         assertTrue("Short scroll moved $delta px", delta in 1..((list.bounds.bottom - list.bounds.top) / 3))
     }
