@@ -2,6 +2,14 @@
 
 Android-এর জন্য ভয়েস দিয়ে চালানো AI এজেন্ট। আপনি কাজ বলবেন; এজেন্ট অ্যাপ খুলবে, স্ক্রিন পড়বে, প্রয়োজনে ছবি দেখবে, ট্যাপ/স্ক্রল করবে এবং ফল দেখে পরের ধাপ ঠিক করবে। Kotlin, Jetpack Compose ও native Android Accessibility API দিয়ে তৈরি।
 
+## v0.5.0 development branch
+
+**এখনও প্রকাশিত বা পুরো acceptance পাস করা v0.5.0 নয়।** [ঠিক কী হয়েছে ও কী বাকি](docs/v0.5.0-status.md) · [Google Workspace সেটআপ](docs/google-workspace-setup.md) · [কাজের checkpoint](CURRENT.md)
+
+এই branch-এ নিজস্ব Live provider-তালিকা/priority/independent key, voice-only screen gate, refinable grid, slider/drag/pinch, encrypted preference ও reviewed teaching, আলাদা Google authorization, guarded Workspace কাজ এবং নির্বাচিত স্থানীয় ফাইল থেকে MP4/PNG/SVG export যোগ হয়েছে। **নিজের কাজ ও শেখানো ধাপ** থেকে স্মৃতি, শেখা, ফাইল ও Google পেজ খুলুন। Live-এ স্মৃতি/ফাইলের ব্যবহার Settings থেকে opt-in; সরাসরি Google ছাড়া private tools যায় না। সম্পাদনার ফল মূল ফাইলের ওপর নয়, নতুন কপিতে সেভ হয়।
+
+এগুলো বাস্তব ফোনের বাংলা wake/mic, দীর্ঘ session/battery ও আসল Google OAuth/provider পরীক্ষার বিকল্প নয়। Editor-টি bounded trim/mute/rotation/center crop ও text/shape layers-এর জন্য; multi-track editor নয়। নিচের v0.4.0 নির্দেশনা **আগে প্রকাশিত সংস্করণের**, v0.5.0 completion-এর দাবি নয়।
+
 ## v0.4.0 · Gemini 4 Live preview
 
 [APK ও checksum](https://github.com/liton021/Hand-Free/releases/tag/v0.4.0) · [Android যাচাই](https://github.com/liton021/Hand-Free/actions/workflows/android.yml) · [পরবর্তী পরিকল্পনা](docs/development-plan.md)
