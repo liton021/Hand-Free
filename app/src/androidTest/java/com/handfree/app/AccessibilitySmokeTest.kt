@@ -494,6 +494,7 @@ class AccessibilitySmokeTest {
                     peer.transcript("দাঁড়াও"); peer.speech("END")
                     peer.call("old$i", "perform_action", """{"kind":"home","description":"old"}""")
                     assertTrue(peer.result("old$i").contains("Cancelled"))
+                    assertTrue("Cancelled correction $i changed the foreground window", initial.sameWindowAs(capture()))
                 }
                 peer.speech("START"); peer.transcript("মনে রাখো"); peer.speech("END")
                 peer.call("remember", "library", """{"operation":"remember","name":"fixture","value":"নীল"}""")
@@ -505,7 +506,12 @@ class AccessibilitySmokeTest {
                 peer.call("old0", "perform_action", """{"kind":"home","description":"old"}""")
                 assertTrue(peer.result("old0").contains("Cancelled"))
                 assertEquals(original, store.library())
-                assertTrue(initial.sameWindowAs(capture()))
+                // Cancelling a private tool must not silently re-enable screen access.
+                assertTrue("Private task leaked the screen after cancellation", capture().nodes.isEmpty())
+                peer.speech("START"); peer.transcript("show canvas"); peer.speech("END")
+                peer.call("verify-window", "get_screen")
+                assertTrue(peer.result("verify-window").contains("Precision canvas"))
+                assertTrue("A stale call or approval changed the foreground window", initial.sameWindowAs(capture()))
             }
         } finally { job.cancelAndJoin(); store.updateLibrary { original } }
         Unit
