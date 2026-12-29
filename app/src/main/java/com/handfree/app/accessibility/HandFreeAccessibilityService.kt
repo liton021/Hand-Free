@@ -27,9 +27,12 @@ import com.handfree.app.agent.DeviceController
 import com.handfree.app.agent.ScreenImage
 import com.handfree.app.agent.ScreenNode
 import com.handfree.app.agent.ScreenSnapshot
+import com.handfree.app.agent.Slider
+import com.handfree.app.agent.TargetGrid
 import com.handfree.app.agent.remap
 import com.handfree.app.data.SettingsStore
 import com.handfree.app.session.SessionStore
+import com.handfree.app.session.SessionPhase
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +60,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private var appList = ""
     private val screenChanges = Channel<Unit>(Channel.CONFLATED)
     private var overlayJob: Job? = null
+    private var learnJob: Job? = null
 
     override fun onServiceConnected() {
         // A reconnect after process death or a Settings re-toggle gets a new
@@ -81,12 +85,21 @@ class HandFreeAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Receiving an event never reads a screen or sends data. It only lets the
-    // running agent replace a blind settle delay with a short event wait.
+    // Only the explicit offline demonstration inspects a click source.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
             if (SessionStore.state.value.canUseScreen && event != null && event.packageName?.toString() != packageName) {
                 screenChanges.trySend(Unit)
+                if (SessionStore.state.value.phase == SessionPhase.Teaching) {
+                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) event.source?.let {
+                        try { Demonstration.click(it) } finally { it.recycle() }
+                    }
+                    learnJob?.cancel()
+                    learnJob = scope.launch {
+                        delay(120)
+                        if (SessionStore.state.value.phase == SessionPhase.Teaching) runCatching { Demonstration.observe(this@HandFreeAccessibilityService, capture()) }
+                    }
+                }
                 if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                     event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) numbers.clear()
             }
@@ -106,6 +119,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         if (current === this) {
+            Demonstration.stop()
             current = null
             connection.value = false
         }
@@ -122,6 +136,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (current === this) Demonstration.stop()
         numbers.clear()
         // Called before onDestroy when Android disables the service. Reflecting it
         // immediately keeps the app from offering a session it cannot control.
@@ -180,7 +195,8 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (displayUnavailable()) {
             return ScreenSnapshot("locked", emptyList(), note = "Device is locked. Ask the user to unlock it manually.")
         }
-        if (apps.isEmpty()) refreshApps()
+        val teaching = SessionStore.state.value.phase == SessionPhase.Teaching
+        if (!teaching && apps.isEmpty()) refreshApps()
         val root = rootInActiveWindow
             ?: return ScreenSnapshot("unavailable", emptyList(), appList, "No readable window. Try wait, home or launch_app; do not invent targets.")
         try {
@@ -202,7 +218,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 }
                 val entry = node.snapshot(path)
                 if (entry.label.isNotBlank() || entry.clickable || entry.longClickable || entry.editable || entry.scrollable ||
-                    entry.role.endsWith("WebView")) collected += entry
+                    entry.slider != null || entry.role.endsWith("WebView")) collected += entry
                 if (entry.password) return
                 for (index in 0 until node.childCount) {
                     if (++visited > MAX_TREE_VISITS) {
@@ -215,14 +231,21 @@ class HandFreeAccessibilityService : AccessibilityService() {
             }
             walk(root, emptyList())
             // Prioritize across the scanned tree, including controls after long web text sections.
-            val kept = if (browser.interactiveFirst) collected.sortedBy { node ->
+            val labelled = collected.map { node ->
+                if (!node.clickable || node.label.isNotBlank() || node.password || node.editable) node
+                else node.copy(label = collected.firstOrNull { child ->
+                    !child.password && !child.editable && child.label.isNotBlank() && child.path.size > node.path.size &&
+                        child.path.take(node.path.size) == node.path
+                }?.label.orEmpty(), inherited = true)
+            }
+            val kept = if (browser.interactiveFirst) labelled.sortedBy { node ->
                 when {
                     BrowserProfile.isAddressBar(foreground, node) || node.focused -> 0
                     node.editable || node.scrollable || node.role.endsWith("WebView") -> 1
                     node.clickable || node.longClickable || node.role.contains("Link", ignoreCase = true) -> 2
                     else -> 3
                 }
-            } else collected
+            } else labelled
             val ordered = kept.mapIndexed { index, node -> node.copy(id = index + 1) }
             val nodes = ordered.take(browser.maxNodes)
             val (width, height) = displaySize()
@@ -230,7 +253,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 if (browser.isBrowser) appendLine("Browser: interactive elements are listed first. Enter submits a focused address bar. Web targets can change while the page loads.")
                 if (collected.size > browser.maxNodes || !complete) append("Screen truncated. Scroll to reveal other content.")
             }.trim()
-            return ScreenSnapshot(foreground, nodes, appList, note, width, height, windowId = root.windowId,
+            return ScreenSnapshot(foreground, nodes, if (teaching) "" else appList, note, width, height, windowId = root.windowId,
                 localNodes = ordered, treeComplete = complete).also(numbers::hideIfChanged)
         } finally { root.recycle() }
     }
@@ -249,6 +272,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
             editable = isEditable, scrollable = isScrollable, enabled = isEnabled,
             password = hidden, checked = isChecked, path = path, focused = isFocused,
             longClickable = isLongClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK },
+            slider = if (!hidden && actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id })
+                rangeInfo?.takeIf { it.min.isFinite() && it.max.isFinite() && it.max > it.min && it.current in it.min..it.max }
+                    ?.let { Slider(it.min, it.max, it.current, it.type == AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT) } else null,
             actionLabel = if (hidden) "" else actions.filter {
                 it.id == AccessibilityNodeInfo.ACTION_CLICK || it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK
             }.mapNotNull { it.label?.toString() }.joinToString(" / ").take(180),
@@ -257,6 +283,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     suspend fun act(action: DeviceAction, observed: ScreenSnapshot? = null, approval: ActionApproval? = null): ActionResult {
         currentCoroutineContext().ensureActive()
+        if (SessionStore.state.value.phase == SessionPhase.Teaching) return ActionResult(false, "Demonstration is read-only.")
         if (!SessionStore.state.value.canUseScreen) return ActionResult(false, "Screen controls inactive.")
         numbers.clear()
         action.validationError()?.let { return ActionResult(false, it) }
@@ -292,11 +319,23 @@ class HandFreeAccessibilityService : AccessibilityService() {
         val remappedAction = action.copy(nodeId = target?.id)
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
         val point = action.kind == "tap_point"
-        if ((point || action.kind == "swipe") && !observed.sameCompleteScreenAs(fresh)) {
+        if ((point || action.kind in setOf("swipe", "drag", "zoom_in", "zoom_out")) && !observed.sameCompleteScreenAs(fresh)) {
             return ActionResult(false, "The screen changed or could not be fully verified for coordinates. Re-observe or use a node action.")
         }
 
-        if (point || action.kind == "swipe") {
+        if (action.kind == "zoom_in" || action.kind == "zoom_out") {
+            val area = contentArea(fresh)
+            val b = target!!.bounds
+            if (!area.intersect(b.left, b.top, b.right, b.bottom) || minOf(area.width(), area.height()) < resources.displayMetrics.density * 96)
+                return ActionResult(false, "Choose a larger visible target.")
+            authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
+            clearPendingScreenEvents()
+            val cx = area.exactCenterX()
+            val cy = area.exactCenterY()
+            val start = if (action.kind == "zoom_in") .12f else .39f
+            return result(gesture(cx + area.width() * start, cy, cx + area.width() * (.51f - start), cy, 400, cx))
+        }
+        if (point || action.kind in setOf("swipe", "drag")) {
             val area = contentArea(fresh)
             val x1 = (if (point) action.x!! else action.startX!!) * fresh.width
             val y1 = (if (point) action.y!! else action.startY!!) * fresh.height
@@ -325,7 +364,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         val node = resolve(fresh, effective.path) ?: return ActionResult(false, "Target disappeared. Re-observe.")
         try {
             if (!node.isVisibleToUser || !node.isEnabled || node.isCredentialField() ||
-                !node.snapshot(effective.path, effective.id).sameTargetAs(effective)) {
+                !node.snapshot(effective.path, effective.id).sameTargetAs(effective.nativeNode())) {
                 return ActionResult(false, "The target changed or is protected. Re-observe.")
             }
             authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
@@ -338,6 +377,20 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 }
                 "type_text" -> setText(node, action.text!!, fresh, selected)
                 "press_enter" -> pressEnter(node, fresh, selected)
+                "set_progress" -> {
+                    val goal = selected.slider!!.target(action.percent!!)
+                    val ok = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, Bundle().apply {
+                        putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, goal)
+                    })
+                    if (!ok) result(false) else {
+                        delay(120)
+                        val value = capture().takeIf { it.sameWindowAs(fresh) }?.nodes?.singleOrNull {
+                            it.path == selected.path && it.viewId == selected.viewId && it.role == selected.role && it.bounds == selected.bounds
+                        }?.slider?.current
+                        val verified = value != null && kotlin.math.abs(value - goal) < 0.001f
+                        ActionResult(verified, "Slider requested=$goal, observed=$value, verified=$verified. Do not retry without review.")
+                    }
+                }
                 else -> ActionResult(false, "Unsupported action.")
             }
         } finally { node.recycle() }
@@ -406,7 +459,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
         if (start != null) {
             val node = resolve(screen, start.path) ?: return ActionResult(false, "The scroll target disappeared. Re-observe.")
             try {
-                if (!node.snapshot(start.path, start.id).sameTargetAs(start) || !node.isVisibleToUser) {
+                if (!node.snapshot(start.path, start.id).sameTargetAs(start.nativeNode()) || !node.isVisibleToUser) {
                     return ActionResult(false, "The scroll target changed. Re-observe.")
                 }
                 if (node.performScroll(scrollAction, amount)) return result(true)
@@ -436,7 +489,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 it.intersect(content) && it.width() >= resources.displayMetrics.density * 64 &&
                     it.height() >= resources.displayMetrics.density * 64
             }
-        } ?: content
+        } ?: if (gestureBounds != null) return ActionResult(false, "No safe area inside the selected list.") else content
         val length = if (horizontal) area.width() else area.height()
         if (length < resources.displayMetrics.density * 96) return ActionResult(false, "No usable content area for a swipe.")
         val distance = (amount ?: .5f).coerceAtMost(.75f)
@@ -584,26 +637,28 @@ class HandFreeAccessibilityService : AccessibilityService() {
         return node
     }
 
-    private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean {
+    private suspend fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long, mirrorX: Float? = null): Boolean {
         currentCoroutineContext().ensureActive()
         if (!SessionStore.state.value.canUseScreen || displayUnavailable()) return false
         overlay.setVisible(false)
         return try {
             // Android has already accepted the stroke; wait for its callback even if the turn is cancelled.
-            withContext(NonCancellable) { withTimeoutOrNull(1_500) { dispatchStroke(x1, y1, x2, y2, duration) } == true }
+            withContext(NonCancellable) { withTimeoutOrNull(1_500) { dispatchStroke(x1, y1, x2, y2, duration, mirrorX) } == true }
         } finally { overlay.setVisible(true) }
     }
 
-    private suspend fun dispatchStroke(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long): Boolean =
+    private suspend fun dispatchStroke(x1: Float, y1: Float, x2: Float, y2: Float, duration: Long, mirrorX: Float?): Boolean =
         suspendCancellableCoroutine { continuation ->
             if (!continuation.isActive) return@suspendCancellableCoroutine
             val path = Path().apply {
                 moveTo(x1, y1)
                 if (x1 != x2 || y1 != y2) lineTo(x2, y2)
             }
-            val description = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
-            val accepted = dispatchGesture(description, object : GestureResultCallback() {
+            val description = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration))
+            if (mirrorX != null) description.addStroke(GestureDescription.StrokeDescription(Path().apply {
+                moveTo(2 * mirrorX - x1, y1); lineTo(2 * mirrorX - x2, y2)
+            }, 0, duration))
+            val accepted = dispatchGesture(description.build(), object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     if (continuation.isActive) continuation.resume(true)
                 }
@@ -627,6 +682,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
 
     suspend fun captureImage(observed: ScreenSnapshot, live: Boolean = false): ScreenImage = ScreenshotCapture(this, ::capture) { visible ->
         overlay.setVisible(visible)
+        numbers.gridVisible(visible)
     }.capture(observed, live)
 
     fun showNumbers(screen: ScreenSnapshot): String? = if (SessionStore.state.value.canUseScreen &&
@@ -636,6 +692,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
         !displayUnavailable()) numbers.take(number, screen) else null
 
     fun clearNumbers() = numbers.clear()
+
+    fun showGrid(map: TargetGrid) = SessionStore.state.value.canUseScreen && map.current(capture(), SystemClock.elapsedRealtime()) && numbers.grid(map)
+    fun matchesGrid(map: TargetGrid) = numbers.matches(map)
 
     private fun isAccessibilityEnabled(): Boolean = feedbackAvailable()
 
@@ -670,6 +729,8 @@ class AccessibilityDevice : DeviceController {
     fun showNumbers(screen: ScreenSnapshot) = service().showNumbers(screen)
     fun takeNumber(number: Int, screen: ScreenSnapshot) = service().takeNumber(number, screen)
     fun clearNumbers() = HandFreeAccessibilityService.current?.clearNumbers()
+    fun showGrid(map: TargetGrid) = service().showGrid(map)
+    fun matchesGrid(map: TargetGrid) = service().matchesGrid(map)
     override suspend fun observe() = service().capture()
     override suspend fun execute(action: DeviceAction, observed: ScreenSnapshot, approval: ActionApproval?) = service().act(action, observed, approval)
     override suspend fun screenshot(observed: ScreenSnapshot) = service().captureImage(observed)

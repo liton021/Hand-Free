@@ -87,6 +87,7 @@ fun HomeScreen(
     onClear: () -> Unit,
     onListen: () -> Unit,
     onPause: () -> Unit,
+    onPersonal: () -> Unit,
 ) {
     Scaffold(containerColor = Cloud, bottomBar = {
         Surface(color = Cloud, modifier = Modifier.navigationBarsPadding()) {
@@ -146,7 +147,7 @@ fun HomeScreen(
                     modifier = Modifier.padding(bottom = 24.dp))
             }
 
-            if (session.active) item {
+            if (session.active && session.phase != SessionPhase.Teaching) item {
                 Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = onListen, modifier = Modifier.weight(1f)) { Text("আবার শুনুন") }
                     TextButton(onClick = onPause, modifier = Modifier.weight(1f)) { Text("বিরতি") }
@@ -174,6 +175,7 @@ fun HomeScreen(
             }
 
             if (!session.active) item {
+                OutlinedButton(onClick = onPersonal, modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) { Text("নিজের কাজ ও শেখানো ধাপ") }
                 Text("শুরু করার প্রস্তুতি", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 12.dp))
                 Surface(color = Color.White, shape = RoundedCornerShape(20.dp)) {
                     Column {

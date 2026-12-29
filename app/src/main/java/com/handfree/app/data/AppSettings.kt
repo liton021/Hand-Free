@@ -98,6 +98,7 @@ data class AppSettings(
     val customFirst: Boolean = false,
     val voiceOnly: Boolean = false,
     val allowLibrary: Boolean = false,
+    val allowMedia: Boolean = false,
     val browserDirectOpen: Boolean = true,
 ) {
     val configured: Boolean get() = configurationError() == null
@@ -166,6 +167,16 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("hand_free_settings", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    fun library(): PersonalLibrary = prefs.getString("personal_v1", null)?.let {
+        json.decodeFromString<PersonalLibrary>(decrypt(it))
+    } ?: PersonalLibrary()
+
+    fun updateLibrary(update: (PersonalLibrary) -> PersonalLibrary): PersonalLibrary = synchronized(libraryLock) {
+        val next = update(library())
+        check(prefs.edit().putString("personal_v1", encrypt(json.encodeToString(next))).commit())
+        next
+    }
+
     fun load(): AppSettings {
         val saved = prefs.getString("configuration_v2", null)
         if (saved != null) return runCatching { json.decodeFromString<AppSettings>(decrypt(saved)) }.getOrDefault(AppSettings())
@@ -230,5 +241,8 @@ class SettingsStore(context: Context) {
         return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
     }
 
-    companion object { private const val KEY_ALIAS = "hand_free_api_key_v1" }
+    companion object {
+        private const val KEY_ALIAS = "hand_free_api_key_v1"
+        private val libraryLock = Any()
+    }
 }

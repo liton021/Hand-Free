@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class SessionPhase(val label: String) {
+    Teaching("দেখে শিখছি · ফোনে"),
     Connecting("সংযোগ হচ্ছে"),
     Standby("Hey Jarvis বলুন"),
     Idle("প্রস্তুত"), Listening("শুনছি"), Thinking("পরের ধাপ ভাবছি"), Acting("কাজ করছি"),

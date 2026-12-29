@@ -117,14 +117,14 @@ object LiveProtocol {
         add(readBrowser)
         add(buildJsonObject {
             put("name", "numbered_controls")
-            put("description", "When requested, show numbers over clickable buttons, hide numbers, or tap a visible number chosen by the user. A number is not a node ID. Use tap only on a subsequent explicit user request.")
+            put("description", "show labels clickable buttons. grid shows a 3x3 grid for visual targets. refine subdivides a grid number. tap selects a displayed button or grid cell. Use tap/refine only on a subsequent explicit user request. hide clears either mode.")
             put("behavior", "BLOCKING")
             putJsonObject("parametersJsonSchema") {
                 put("type", "object")
                 putJsonObject("properties") {
                     putJsonObject("operation") {
                         put("type", "string")
-                        putJsonArray("enum") { listOf("show", "hide", "tap").forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("enum") { listOf("show", "hide", "tap", "grid", "refine").forEach { add(JsonPrimitive(it)) } }
                     }
                     putJsonObject("number") { put("type", "integer"); put("minimum", 1); put("maximum", 40) }
                     putJsonObject("sensitive") {
@@ -145,6 +145,8 @@ object LiveProtocol {
         contextTokens: Int,
         summaryTokens: Int = 8_000,
         resumptionHandle: String? = null,
+        extraTools: List<JsonObject> = emptyList(),
+        screenTools: Boolean = true,
     ): JsonObject {
         val budget = contextTokens.coerceIn(5_000, 128_000)
         val trigger = (budget * 80 / 100).coerceIn(5_000, 128_000)
@@ -164,8 +166,9 @@ object LiveProtocol {
                 putJsonObject("systemInstruction") {
                     putJsonArray("parts") { add(buildJsonObject { put("text", systemPrompt) }) }
                 }
-                putJsonArray("tools") {
-                    add(buildJsonObject { put("functionDeclarations", defaultTools) })
+                val declarations = (if (screenTools) defaultTools.toList() else emptyList()) + extraTools
+                if (declarations.isNotEmpty()) putJsonArray("tools") {
+                    add(buildJsonObject { put("functionDeclarations", JsonArray(declarations)) })
                 }
                 putJsonObject("realtimeInputConfig") {
                     putJsonObject("automaticActivityDetection") {

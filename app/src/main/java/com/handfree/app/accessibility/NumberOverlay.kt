@@ -12,12 +12,58 @@ import android.view.WindowManager
 import com.handfree.app.agent.NumberedControls
 import com.handfree.app.agent.ScreenNode
 import com.handfree.app.agent.ScreenSnapshot
+import com.handfree.app.agent.TargetGrid
 
 /** A visual hint only. Taps are resolved against a fresh tree through the normal action policy. */
 class NumberOverlay(private val service: AccessibilityService) {
     private val manager = service.getSystemService(WindowManager::class.java)
     private var layer: View? = null
     private var controls: NumberedControls? = null
+    private var gridMap: TargetGrid? = null
+    private var gridDrawn = false
+
+    fun grid(map: TargetGrid): Boolean {
+        clear()
+        val view = object : View(service) {
+            private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+                textSize = 14f * resources.displayMetrics.density
+                strokeWidth = 2f
+            }
+            override fun onDraw(canvas: Canvas) {
+                if (layer !== this) return
+                val origin = IntArray(2)
+                getLocationOnScreen(origin)
+                canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
+                for (index in 1..9) {
+                    val cell = map.cell(index)!!
+                    ink.style = Paint.Style.STROKE
+                    ink.color = Color.rgb(33, 110, 206)
+                    canvas.drawRect(cell.left.toFloat(), cell.top.toFloat(), cell.right.toFloat(), cell.bottom.toFloat(), ink)
+                    ink.style = Paint.Style.FILL
+                    val x = (cell.left + cell.right) / 2f
+                    val y = (cell.top + cell.bottom) / 2f
+                    ink.color = Color.argb(180, 17, 40, 96)
+                    canvas.drawCircle(x, y, minOf(ink.textSize, (cell.right - cell.left) * .42f), ink)
+                    ink.color = Color.WHITE
+                    canvas.drawText(index.toString(), x, y - (ink.ascent() + ink.descent()) / 2, ink)
+                }
+                gridDrawn = true
+            }
+        }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+        val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT)
+        if (runCatching { manager.addView(view, params) }.isFailure) return false
+        layer = view
+        gridMap = map
+        view.postDelayed({ if (layer === view) clear() }, NumberedControls.LIFETIME)
+        return true
+    }
+
+    fun matches(map: TargetGrid) = gridMap === map && gridDrawn
+    fun gridVisible(visible: Boolean) {
+        if (gridMap != null) layer?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    }
     private val visibleNumbers = mutableSetOf<Int>()
 
     fun show(screen: ScreenSnapshot): String? {
@@ -81,10 +127,13 @@ class NumberOverlay(private val service: AccessibilityService) {
     }
 
     fun hideIfChanged(current: ScreenSnapshot) {
+        if (gridMap?.current(current, SystemClock.elapsedRealtime()) == false) clear()
         if (controls?.screen?.sameCompleteScreenAs(current) == false) clear()
     }
 
     fun clear() {
+        gridMap = null
+        gridDrawn = false
         visibleNumbers.clear()
         controls = null
         layer?.let { runCatching { manager.removeView(it) } }

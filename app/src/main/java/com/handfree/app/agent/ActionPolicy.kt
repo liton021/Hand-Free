@@ -15,7 +15,7 @@ data class PolicyDecision(
 
 object ActionPolicy {
     private val sensitive = Regex(
-        "(?i)(\\b(send|submit|dial|call|post|publish|delete|remove|uninstall|order|subscribe|bookmark|sign out|log out|change account|turn off|turn on)\\b|পাঠা|জমা দিন|মুছ|ডিলিট|কল করুন|ফোন করুন|প্রকাশ|পোস্ট করুন)",
+        "(?i)(\\b(send|submit|dial|call|post|publish|delete|remove|uninstall|order|subscribe|bookmark|sign out|log out|change account|turn off|turn on|overwrite|replace|share|allow)\\b|পাঠা|জমা দিন|মুছ|ডিলিট|কল করুন|ফোন করুন|প্রকাশ|পোস্ট করুন|প্রতিস্থাপন|ওভাররাইট|শেয়ার|শেয়ার)",
     )
     private val payment = Regex(
         "(?i)(\\b(pay|purchase|buy|place order|send money|transfer|cash out|slide to pay)\\b|পেমেন্ট|টাকা পাঠা|টাকা দিন|কিনুন|পরিশোধ|ট্রান্সফার|ক্যাশ আউট)",
@@ -72,6 +72,15 @@ object ActionPolicy {
         }
         if (action.kind == "swipe" && !allowsSwipe(screen)) {
             return manual("Use semantic scrolling or have the user swipe here.")
+        }
+        if (action.kind in setOf("set_progress", "drag", "zoom_in", "zoom_out")) {
+            if (node == null || node.editable || !node.enabled || !screen.treeComplete || !allowsSwipe(screen) ||
+                screen.observedNodes.any { it.password || payment.containsMatchIn(it.policyLabels()) } ||
+                (action.kind == "set_progress" && node.slider == null) ||
+                (action.kind == "drag" && !node.bounds.encloses(action, screen))) {
+                return manual("This target does not support a verified adjustment.")
+            }
+            return confirm()
         }
         if (action.kind == "press_enter") {
             if (!action.sensitive && node != null && BrowserProfile.isAddressBar(screen.packageName, node)) {
@@ -132,6 +141,9 @@ object ActionPolicy {
         val target = node?.takeUnless { it.password }?.label?.takeIf { it.isNotBlank() }
         if (target != null) appendLine("স্ক্রিনে: ${target.take(100)}")
         if (action.kind == "tap_point") appendLine("স্ক্রিনে ট্যাপ: (${action.x}, ${action.y})")
+        if (action.kind == "set_progress") appendLine("স্লাইডার: ${node?.slider?.percentage}% → ${action.percent}%")
+        if (action.kind == "drag") appendLine("টানুন: (${action.startX}, ${action.startY}) → (${action.endX}, ${action.endY})")
+        if (action.kind.startsWith("zoom_")) appendLine(if (action.kind == "zoom_in") "বড় করুন" else "ছোট করুন")
         if (includeText) {
             if (action.kind == "type_text") appendLine("লেখা: “${action.text.orEmpty()}”")
             if (action.kind == "open_url") appendLine("লিংক: ${action.url.orEmpty()}")

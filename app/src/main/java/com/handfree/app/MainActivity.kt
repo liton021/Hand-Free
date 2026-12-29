@@ -26,6 +26,8 @@ import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.data.AppSettings
 import com.handfree.app.agent.routes
 import com.handfree.app.data.SettingsStore
+import com.handfree.app.accessibility.Demonstration
+import com.handfree.app.ui.PersonalScreen
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.VoiceSessionService
 import com.handfree.app.ui.HandFreeTheme
@@ -36,6 +38,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: SettingsStore
     private var settings by mutableStateOf(AppSettings())
     private var editing by mutableStateOf(false)
+    private var personal by mutableStateOf(false)
     private var microphone by mutableStateOf(false)
     private var uiError by mutableStateOf<String?>(null)
     private var consentAction by mutableStateOf<String?>(null)
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SettingsStore(this)
+        personal = savedInstanceState?.getBoolean("personal") == true
         settings = store.load()
         microphone = hasMicrophone()
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(Color.rgb(244, 247, 251), Color.rgb(244, 247, 251)))
@@ -67,17 +71,22 @@ class MainActivity : ComponentActivity() {
                 if (editing) SettingsScreen(settings, onBack = { editing = false }, onSave = { next ->
                     runCatching { store.save(next); settings = store.load(); editing = false; uiError = null; null }
                         .getOrElse { "সেটিংস সেভ করা যায়নি। আবার চেষ্টা করুন।" }
-                }) else HomeScreen(
+                }) else if (personal) PersonalScreen(
+                    store,
+                    canTeach = accessibility == AccessibilityStatus.Connected,
+                    onBack = { personal = false },
+                ) else HomeScreen(
                     settings, session, accessibility, microphone, uiError,
                     onSettings = { editing = true },
                     onAccessibility = { withConsent("accessibility") },
                     onMicrophone = { requestMicrophone(false) },
                     onStart = ::start,
-                    onStop = { SessionStore.finish(); stopService(Intent(this, VoiceSessionService::class.java)) },
+                    onStop = { Demonstration.stop(); SessionStore.finish(); stopService(Intent(this, VoiceSessionService::class.java)) },
                     onApprove = SessionStore::resolveApproval,
                     onClear = SessionStore::clear,
                     onListen = SessionStore::requestListen,
                     onPause = SessionStore::requestPause,
+                    onPersonal = { personal = true },
                 )
                 if (consentAction != null) AlertDialog(
                     onDismissRequest = { consentAction = null },
@@ -88,6 +97,7 @@ class MainActivity : ComponentActivity() {
                             if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ডাক শুনলে বা ‘আবার শুনুন’ চাপলে Live চালু হবে। ভুল ডাকেও চালু হতে পারে।\n\n")
                             append("অডিও যাবে নির্বাচিত সেবায়। অনুমোদিত বিকল্পে স্বয়ংক্রিয়ভাবে সংযোগ বদলাতে পারে। ")
                             append(settings.routes().joinToString { it.host })
+                            if (settings.allowLibrary || settings.allowMedia) append("। সরাসরি Google Live-এ অনুমোদিত স্মৃতি বা ফাইলের তথ্য ব্যবহার হতে পারে।")
                             if (!settings.voiceOnly) append(if (settings.liveScreenFrames) "। স্ক্রিনের লেখা ও ছবি যেতে পারে (সেকেন্ডে সর্বোচ্চ একটি)।" else "। শুধু লেখা ও বাটনের তথ্য যেতে পারে।")
                         } else {
                             append("আপনার নির্দেশ, স্ক্রিনের লেখা ও অ্যাপের নাম নির্বাচিত মডেলে, প্রয়োজনে ছবি ভিশন সেবায় ও বক্তব্য TTS সেবায় যেতে পারে। ফোনের speech service-ও অনলাইনে কাজ করতে পারে।")
@@ -108,6 +118,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("personal", personal)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {

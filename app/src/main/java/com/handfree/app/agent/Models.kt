@@ -40,6 +40,7 @@ data class DeviceAction(
     val y: Float? = null,
     val url: String? = null,
     @SerialName("scroll_amount") val scrollAmount: Float? = null,
+    val percent: Float? = null,
 ) {
     val isNavigation: Boolean get() = kind in navigationKinds
     val usesScreen: Boolean get() = !isNavigation && kind !in setOf("launch_app", "open_url", "wait")
@@ -50,6 +51,8 @@ data class DeviceAction(
         kind in targetedKinds && nodeId == null -> "A current node_id is required."
         nodeId != null && kind != "scroll" && kind !in targetedKinds -> "This action does not accept a node_id."
         nodeId != null && nodeId < 1 -> "Invalid node_id."
+        kind == "set_progress" && (percent == null || !percent.isFinite() || percent !in 0f..100f) -> "Specify a slider percentage in 0..100."
+        kind != "set_progress" && percent != null -> "Only a slider accepts percent."
         kind == "type_text" && (text == null || text.length > 4000) -> "Text is required (maximum 4000 characters)."
         kind == "type_text" && text.orEmpty().any { it.isISOControl() } -> "Text must not contain newlines or control characters."
         kind == "launch_app" && packageName.isNullOrBlank() -> "package_name is required."
@@ -57,8 +60,9 @@ data class DeviceAction(
         kind == "scroll" && direction !in setOf("up", "down", "left", "right") -> "Invalid scroll direction."
         scrollAmount != null && (kind != "scroll" || !scrollAmount.isFinite() || scrollAmount !in 0.1f..1f) ->
             "scroll_amount is only valid for scroll and must be between 0.1 and 1.0."
-        kind == "swipe" && listOf(startX, startY, endX, endY).any { it == null || !it.isFinite() || it !in 0.05f..0.95f } ->
+        kind in setOf("swipe", "drag") && listOf(startX, startY, endX, endY).any { it == null || !it.isFinite() || it !in 0.05f..0.95f } ->
             "Swipe coordinates must be between 0.05 and 0.95."
+        kind == "drag" && maxOf(abs(startX!! - endX!!), abs(startY!! - endY!!)) !in .005f..0.3f -> "Keep a drag within 0.5–30% of the display."
         kind == "swipe" && maxOf(abs(startX!! - endX!!), abs(startY!! - endY!!)) < 0.12f ->
             "Swipe must move at least 12% of the display on one axis."
         kind == "tap_point" && listOf(x, y).any { it == null || !it.isFinite() || it !in 0.05f..0.95f } ->
@@ -68,10 +72,11 @@ data class DeviceAction(
 
     companion object {
         private val navigationKinds = setOf("back", "home", "recents", "notifications")
-        private val targetedKinds = setOf("tap", "long_press", "type_text", "press_enter")
+        private val targetedKinds = setOf("tap", "long_press", "type_text", "press_enter", "drag", "set_progress", "zoom_in", "zoom_out")
         val kinds = setOf(
             "tap", "tap_point", "long_press", "type_text", "press_enter", "scroll", "swipe",
             "back", "home", "recents", "notifications", "launch_app", "open_url", "wait",
+            "set_progress", "drag", "zoom_in", "zoom_out",
         )
 
         private fun validUrl(value: String?): Boolean {
@@ -105,7 +110,10 @@ data class ScreenNode(
     val focused: Boolean = false,
     val longClickable: Boolean = false,
     val actionLabel: String = "",
+    val slider: Slider? = null,
+    val inherited: Boolean = false,
 ) {
+    fun nativeNode() = if (inherited) copy(label = "", inherited = false) else this
     /** IDs are display order; compare the underlying path, content and state. */
     fun sameTargetAs(other: ScreenNode): Boolean = copy(id = other.id) == other
 }
@@ -148,11 +156,17 @@ data class ScreenSnapshot(
             append("[${node.id}] ${node.role.substringAfterLast('.')} ")
             append(if (node.password) "[password hidden]" else node.label.take(180))
             if (!node.password && node.viewId.isNotBlank()) append(" (${node.viewId})")
+            if (node.clickable && !node.password && nodes.any { it !== node && it.label == node.label }) {
+                val parent = node.path.dropLast(1)
+                if (parent.isNotEmpty()) nodes.firstOrNull { it !== node && !it.password && !it.editable && it.label.isNotBlank() &&
+                    it.label != node.label && it.path.take(parent.size) == parent }?.let { append(" row=${it.label.take(80)}") }
+            }
             if (node.clickable) append(" clickable")
             if (node.longClickable) append(" long-pressable")
             if (node.editable) append(" editable")
             if (node.focused && !node.password) append(" focused")
             if (node.scrollable) append(" scrollable")
+            node.slider?.let { append(" slider=${it.percentage}%") }
             if (!node.enabled) append(" disabled")
             if (node.checked) append(" checked")
             if (!node.password && width > 0) append(" bounds=${node.bounds}")

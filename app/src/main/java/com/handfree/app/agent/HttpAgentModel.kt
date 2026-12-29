@@ -146,7 +146,8 @@ class HttpAgentModel(
               "parameters":{
                 "type":"object",
                 "properties":{
-                  "kind":{"type":"string","enum":["tap","tap_point","long_press","type_text","press_enter","scroll","swipe","back","home","recents","notifications","launch_app","open_url","wait"]},
+                  "kind":{"type":"string","enum":["tap","tap_point","long_press","type_text","press_enter","scroll","swipe","back","home","recents","notifications","launch_app","open_url","wait","set_progress","zoom_in","zoom_out","drag"]},
+                  "percent":{"type":"number","minimum":0,"maximum":100,"description":"Only for set_progress. Provide slider node_id. zoom_in/out require a content node; drag requires start and end inside that node; use full-display fractions."},
                   "description":{"type":"string","description":"Briefly describe this step to the user, preferably in Bengali."},
                   "node_id":{"type":"integer","description":"ID from the latest observation. Required for tap, long_press, type_text and press_enter; optional for scroll. Omit for other actions."},
                   "text":{"type":"string","description":"Replacement text for type_text. No passwords or newline characters."},

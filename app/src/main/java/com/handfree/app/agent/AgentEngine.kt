@@ -90,7 +90,7 @@ class AgentEngine(
                 val next = action.getOrNull()
                 val result = when {
                     next == null -> ActionResult(false, action.exceptionOrNull()?.message?.take(180) ?: "Invalid action.")
-                    next.kind == "tap_point" && visualScreen?.sameCompleteScreenAs(screen) != true ->
+                    next.kind in setOf("tap_point", "drag") && visualScreen?.sameCompleteScreenAs(screen) != true ->
                         ActionResult(false, "Coordinate taps require inspect_screen on this exact screen first. Prefer a node_id.")
                     else -> {
                         val policy = ActionPolicy.assess(next, screen)

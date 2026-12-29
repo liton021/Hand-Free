@@ -35,6 +35,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
     private var status: TextView? = null
     private var caption: TextView? = null
     private var approvalRow: LinearLayout? = null
+    private var listeningControls: LinearLayout? = null
     private var approveButton: Button? = null
     private var declineButton: Button? = null
     private var expanded = false
@@ -50,6 +51,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
         if (!state.active) { close(); return }
         if (root == null) attach()
         status?.text = state.phase.label
+        listeningControls?.visibility = if (state.phase == SessionPhase.Teaching) View.GONE else View.VISIBLE
         caption?.text = state.caption.ifBlank {
             state.events.lastOrNull()?.text ?: "আইকন টেনে সরান। নতুন নির্দেশ দিতে আবার শুনুন চাপুন।"
         }
@@ -92,6 +94,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
                 setPadding(0, dp(10), 0, dp(8))
             }.also(controls::addView)
             controls.addView(LinearLayout(service).apply {
+                listeningControls = this
                 orientation = LinearLayout.HORIZONTAL
                 addView(controlButton("আবার শুনুন") { SessionStore.requestListen() }, LinearLayout.LayoutParams(0, dp(48), 1f))
                 addView(controlButton("বিরতি") { SessionStore.requestPause() }, LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -103,6 +106,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
                 declineButton = controlButton("বাতিল") {}.also { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f)) }
             }.also(controls::addView)
             controls.addView(controlButton("সেশন থামান") {
+                Demonstration.stop()
                 SessionStore.finish()
                 service.stopService(Intent(service, VoiceSessionService::class.java))
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))

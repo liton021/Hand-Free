@@ -159,6 +159,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     draft.liveWakeWord, "live-wake") { draft = draft.copy(liveWakeWord = it) }
                 SettingSwitch("স্ক্রিন নিয়ন্ত্রণ বন্ধ রাখুন", "শুধু কথা ও অনুমোদিত সরাসরি কাজ। Accessibility লাগবে না।", draft.voiceOnly) { draft = draft.copy(voiceOnly = it) }
                 SettingSwitch("নিজের স্মৃতি ও শেখানো কাজ", "অনুমোদিত তথ্য শুধু Google-এর সরাসরি Live সংযোগে ব্যবহার হবে।", draft.allowLibrary) { draft = draft.copy(allowLibrary = it) }
+                SettingSwitch("কথা বলে ফাইল সম্পাদনা", "নিজের কাজ থেকে ফাইল বাছুন। Google Live ফাইলের ধরন ও মাপ পাবে। প্রতিবার নতুন কপি তৈরির আগে অনুমতি চাইবে।", draft.allowMedia) { draft = draft.copy(allowMedia = it) }
                 if (!draft.voiceOnly) SettingSwitch("স্ক্রিনের ফ্রেম ভাগ করুন",
                     "Android 11+ এ সেকেন্ডে সর্বোচ্চ একটি ছবি। পাসওয়ার্ডের অংশ ঢেকে দেওয়া হয়। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।",
                     draft.liveScreenFrames) { draft = draft.copy(liveScreenFrames = it) }
@@ -201,7 +202,7 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     else -> error = onSave(draft.copy(disclosureAccepted = settings.disclosureAccepted &&
                         settings.voiceEngine == draft.voiceEngine && (!draft.live || (settings.liveScreenFrames == draft.liveScreenFrames &&
                          settings.liveWakeWord == draft.liveWakeWord && settings.voiceOnly == draft.voiceOnly &&
-                         settings.liveRoutes == draft.liveRoutes && settings.customFirst == draft.customFirst && settings.allowLibrary == draft.allowLibrary))))
+                         settings.liveRoutes == draft.liveRoutes && settings.customFirst == draft.customFirst && settings.allowLibrary == draft.allowLibrary && settings.allowMedia == draft.allowMedia))))
                 }
             }, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("save-settings")) {
                 Text(if (draft.live) "Live সেটিংস সেভ করুন" else "সব সংযোগ সেভ করুন", modifier = Modifier.padding(vertical = 6.dp))
