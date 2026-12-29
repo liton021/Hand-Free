@@ -61,6 +61,7 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private val screenChanges = Channel<Unit>(Channel.CONFLATED)
     private var overlayJob: Job? = null
     private var learnJob: Job? = null
+    private var initialObservation: Job? = null
 
     override fun onServiceConnected() {
         // A reconnect after process death or a Settings re-toggle gets a new
@@ -81,8 +82,25 @@ class HandFreeAccessibilityService : AccessibilityService() {
             SessionStore.state.collect { state ->
                 if (!state.canUseScreen || state.approvalId != null) numbers.clear()
                 runCatching { overlay.render(state) }
+                if (state.phase == SessionPhase.Teaching && initialObservation == null) {
+                    initialObservation = scope.launch {
+                        while (SessionStore.state.value.phase == SessionPhase.Teaching && current === this@HandFreeAccessibilityService) {
+                            recordDemonstrationScreen()
+                            delay(450)
+                        }
+                    }
+                } else if (state.phase != SessionPhase.Teaching) {
+                    initialObservation?.cancel()
+                    initialObservation = null
+                    learnJob?.cancel()
+                }
             }
         }
+    }
+
+    private fun recordDemonstrationScreen() {
+        if (SessionStore.state.value.phase != SessionPhase.Teaching || current !== this) return
+        runCatching { Demonstration.observe(this, capture()) }
     }
 
     // Only the explicit offline demonstration inspects a click source.
@@ -91,13 +109,14 @@ class HandFreeAccessibilityService : AccessibilityService() {
             if (SessionStore.state.value.canUseScreen && event != null && event.packageName?.toString() != packageName) {
                 screenChanges.trySend(Unit)
                 if (SessionStore.state.value.phase == SessionPhase.Teaching) {
-                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) event.source?.let {
-                        try { Demonstration.click(it) } finally { it.recycle() }
+                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+                        val source = event.source
+                        try { Demonstration.click(event, source) } finally { source?.recycle() }
                     }
                     learnJob?.cancel()
                     learnJob = scope.launch {
                         delay(120)
-                        if (SessionStore.state.value.phase == SessionPhase.Teaching) runCatching { Demonstration.observe(this@HandFreeAccessibilityService, capture()) }
+                        recordDemonstrationScreen()
                     }
                 }
                 if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -378,16 +397,31 @@ class HandFreeAccessibilityService : AccessibilityService() {
                 "type_text" -> setText(node, action.text!!, fresh, selected)
                 "press_enter" -> pressEnter(node, fresh, selected)
                 "set_progress" -> {
-                    val goal = selected.slider!!.target(action.percent!!)
+                    val range = checkNotNull(selected.slider)
+                    val goal = range.target(action.percent!!)
                     val ok = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, Bundle().apply {
                         putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, goal)
                     })
                     if (!ok) result(false) else {
-                        delay(120)
-                        val value = capture().takeIf { it.sameWindowAs(fresh) }?.nodes?.singleOrNull {
-                            it.path == selected.path && it.viewId == selected.viewId && it.role == selected.role && it.bounds == selected.bounds
-                        }?.slider?.current
-                        val verified = value != null && kotlin.math.abs(value - goal) < 0.001f
+                        // Android may accept the write before updating the cached node. Only repeat the read.
+                        var value: Float? = null
+                        var verified = false
+                        for (attempt in 1..10) {
+                            delay(80)
+                            if (!SessionStore.state.value.canUseScreen || displayUnavailable() || !node.refresh()) break
+                            if (Build.VERSION.SDK_INT >= 33) clearCache()
+                            val now = capture()
+                            if (!now.sameWindowAs(fresh) || now.protectedWindow || !now.treeComplete) break
+                            val reading = now.nodes.singleOrNull {
+                                it.path == selected.path && it.viewId == selected.viewId && it.role == selected.role && it.bounds == selected.bounds &&
+                                    !it.password && it.enabled && it.slider?.min == range.min && it.slider.max == range.max
+                            }?.slider ?: break
+                            value = reading.current
+                            if (kotlin.math.abs(reading.current - goal) < .001f && node.rangeInfo?.current == reading.current) {
+                                verified = true
+                                break
+                            }
+                        }
                         ActionResult(verified, "Slider requested=$goal, observed=$value, verified=$verified. Do not retry without review.")
                     }
                 }

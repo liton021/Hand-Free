@@ -15,7 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.handfree.app.accessibility.HandFreeAccessibilityService
 import com.handfree.app.accessibility.AccessibilityDevice
 import com.handfree.app.accessibility.Demonstration
-import com.handfree.app.agent.Bounds
+import com.handfree.app.accessibility.versionOf
 import com.handfree.app.agent.TargetGrid
 import com.handfree.app.agent.LiveRoute
 import com.handfree.app.agent.GOOGLE_LIVE
@@ -401,6 +401,12 @@ class AccessibilitySmokeTest {
         val before = precisionFixture()
         val service = HandFreeAccessibilityService.current!!
         val button = before.nodes.single { it.label == "Battery" }
+        assertTrue("Cannot verify fixture version", context.versionOf(before.packageName) >= 0)
+        waitFor("Demonstration never saw the pre-click screen") {
+            var ready = false
+            instrumentation.runOnMainSync { ready = Demonstration.readyFor(before) }
+            ready
+        }
         withContext(Dispatchers.Main) {
             assertFalse(service.act(DeviceAction("tap", "Battery", button.id), before).success)
             assertTrue(runCatching { service.captureImage(before, live = true) }.isFailure)

@@ -9,6 +9,8 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Clock
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.*
@@ -64,7 +66,15 @@ class LocalEditor(private val context: Context) {
             if (video != null) {
                 val end = plan.end ?: video.first
                 require(end <= video.first && end - plan.start >= 100)
-                withContext(Dispatchers.Main.immediate) { transform(checkNotNull(source), plan, temp) }
+                withContext(Dispatchers.Main.immediate) {
+                    try { transform(checkNotNull(source), plan, temp, software = false) }
+                    catch (e: ExportException) {
+                        if (e.errorCode !in setOf(ExportException.ERROR_CODE_DECODING_FAILED, ExportException.ERROR_CODE_DECODER_INIT_FAILED)) throw e
+                        ensureActive()
+                        check(valid() && (!temp.exists() || temp.delete()))
+                        transform(checkNotNull(source), plan, temp, software = true)
+                    }
+                }
                 withContext(Dispatchers.IO) {
                     val (duration, audio) = videoInfo(Uri.fromFile(temp))
                     check(kotlin.math.abs(duration - (end - plan.start)) <= 500 && audio == (!plan.mute && video.second))
@@ -153,7 +163,7 @@ class LocalEditor(private val context: Context) {
         } finally { original.recycle() }
     }
 
-    private suspend fun transform(source: Uri, plan: MediaPlan, file: File) {
+    private suspend fun transform(source: Uri, plan: MediaPlan, file: File, software: Boolean) {
         val clip = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(plan.start)
         plan.end?.let { clip.setEndPositionMs(it) }
         val input = MediaItem.Builder().setUri(source).setClippingConfiguration(clip.build()).build()
@@ -163,7 +173,18 @@ class LocalEditor(private val context: Context) {
         }
         val item = EditedMediaItem.Builder(input).setRemoveAudio(plan.mute).setEffects(Effects(emptyList(), effects)).build()
         val done = CompletableDeferred<Unit>()
-        val transformer = Transformer.Builder(context).addListener(object : Transformer.Listener {
+        val decoders = DefaultDecoderFactory.Builder(context).setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mime, secure, tunneling ->
+                val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                when {
+                    !mime.startsWith("video/") -> codecs
+                    software -> codecs.filter { it.softwareOnly }
+                    else -> codecs.sortedBy { it.name.startsWith("c2.goldfish.") }
+                }
+            }.build()
+        val transformer = Transformer.Builder(context)
+            .setAssetLoaderFactory(DefaultAssetLoaderFactory(context, decoders, Clock.DEFAULT))
+            .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) { done.complete(Unit) }
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { done.completeExceptionally(exportException) }
         }).build()
