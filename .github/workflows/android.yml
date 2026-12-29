@@ -29,12 +29,16 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Android 17 platform
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Unit tests, Android lint, APK and UI test compilation
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
       - name: Prepare installable APK
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/hand-free-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs dist/hand-free-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging dist/hand-free-debug.apk | grep -E '^(package:|sdkVersion:|targetSdkVersion:)'
           cd dist
           sha256sum hand-free-debug.apk > SHA256SUMS.txt
       - name: Upload APK
@@ -63,7 +67,11 @@ jobs:
     if: inputs.phone_tests
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['35', '36', '37.0']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -71,11 +79,13 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Android 17 platform
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Allow emulator acceleration
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           profile: pixel_4
@@ -86,7 +96,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: android-phone-check
+          name: android-phone-check-${{ matrix.api }}
           path: |
             screenshots/
             app/build/reports/androidTests/
