@@ -9,7 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -21,7 +21,7 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun WorkspacePanel(library: PersonalLibrary, update: ((PersonalLibrary) -> PersonalLibrary) -> Boolean) {
-    val activity = LocalContext.current as Activity
+    val activity = LocalActivity.current ?: return
     val scope = rememberCoroutineScope()
     val client = remember(activity) { Identity.getAuthorizationClient(activity) }
     val access by WorkspaceAccess.state.collectAsState()

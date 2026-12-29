@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveRoutesTest {
-    private val custom = LiveRoute("https://example.invalid/prefix/v1beta", "fixture-second", authorized = true)
+    private val custom = LiveRoute("https://example.invalid/prefix/v1beta", "fixture-second", authorized = true, tested = true)
     private val profile = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveRoutes = listOf(custom), liveKey = "fixture-first")
 
     @Test fun `only approved encrypted endpoints with independent keys`() {
@@ -15,6 +15,8 @@ class LiveRoutesTest {
             assertNotNull(custom.copy(endpoint = bad).error())
         }
         assertFalse(profile.copy(liveRoutes = listOf(custom.copy(authorized = false))).configured)
+        assertFalse(profile.copy(liveRoutes = listOf(custom.copy(tested = false))).configured)
+        assertFalse(LiveRouter(listOf(profile.routes().first(), custom.copy(tested = false))).next(1L))
         assertFalse(profile.copy(liveRoutes = listOf(custom.copy(key = ""))).configured)
         assertTrue(profile.copy(customFirst = true, liveKey = "").configured)
         assertEquals(custom, profile.copy(customFirst = true).routes().first())

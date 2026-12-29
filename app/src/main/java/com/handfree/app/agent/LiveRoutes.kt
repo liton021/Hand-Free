@@ -18,6 +18,7 @@ data class LiveRoute(
     val screen: Boolean = true,
     val handoff: Boolean = false,
     val header: String = "x-goog-api-key",
+    val tested: Boolean = false,
 ) {
     val url: String get() = canonical(endpoint)
     val host: String get() = runCatching { URI(url).host }.getOrNull().orEmpty()
@@ -49,7 +50,7 @@ data class LiveRoute(
 }
 
 fun AppSettings.routes(): List<LiveRoute> {
-    val google = LiveRoute(GOOGLE_LIVE, googleLiveKey, liveModel, authorized = true, frames = liveScreenFrames)
+    val google = LiveRoute(GOOGLE_LIVE, googleLiveKey, liveModel, authorized = true, frames = liveScreenFrames, tested = true)
     return if (customFirst && liveRoutes.isNotEmpty()) liveRoutes + listOfNotNull(google.takeIf { it.key.isNotBlank() })
         else listOf(google) + liveRoutes
 }
@@ -61,7 +62,7 @@ class LiveRouter(private val profiles: List<LiveRoute>) {
     val current get() = profiles[index]
     fun next(now: Long, cooldownSeconds: Long = 60): Boolean {
         unavailableUntil[index] = now + cooldownSeconds.coerceIn(1, 86_400) * 1000
-        val eligible = profiles.indices.firstOrNull { it != index && profiles[it].authorized &&
+        val eligible = profiles.indices.firstOrNull { it != index && profiles[it].authorized && profiles[it].tested &&
             (unavailableUntil[it] ?: 0L) <= now } ?: return false
         index = eligible
         return true

@@ -57,6 +57,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
         }
         val needsApproval = state.confirmation != null
         if (needsApproval && !confirming) setExpanded(true)
+        if (!needsApproval && confirming) setExpanded(false)
         if (!needsApproval || !confirming) caption?.scrollTo(0, 0)
         confirming = needsApproval
         approvalRow?.visibility = if (needsApproval) View.VISIBLE else View.GONE
@@ -177,7 +178,7 @@ class FloatingAssistant(private val service: AccessibilityService) {
     fun close() {
         root?.let { runCatching { manager.removeView(it) } }
         root = null; panel = null; bubble = null; caption = null; status = null; approvalRow = null
-        approveButton = null; declineButton = null
+        approveButton = null; declineButton = null; listeningControls = null
         expanded = false; confirming = false
     }
 }

@@ -251,7 +251,7 @@ internal class Workspace(
         }
         update { current ->
             val refs = when {
-                added != null -> current.workspace + added
+                added != null -> current.workspace + checkNotNull(added)
                 op in setOf("trash", "send_draft") -> current.workspace - id
                 else -> current.workspace
             }

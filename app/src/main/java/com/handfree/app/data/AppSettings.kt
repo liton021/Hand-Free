@@ -135,6 +135,7 @@ data class AppSettings(
         if (voiceEngine != VoiceEngine.GeminiLive) return null
         if (liveRoutes.size > 6) return "সর্বোচ্চ ছয়টি বিকল্প সংযোগ রাখা যায়।"
         liveRoutes.forEachIndexed { index, route -> route.error()?.let { return "সংযোগ ${index + 1}: $it" } }
+        if (liveRoutes.any { !it.tested }) return "প্রতিটি নিজস্ব Live সংযোগ পরীক্ষা করুন।"
         if (liveRoutes.distinctBy { it.url to it.model }.size != liveRoutes.size) return "একই URL ও মডেল দুবার দেওয়া হয়েছে।"
         if (googleLiveKey.trim().any { it.code !in 33..126 }) return "Google API key পরীক্ষা করুন।"
         val model = liveModel.trim().removePrefix("models/")

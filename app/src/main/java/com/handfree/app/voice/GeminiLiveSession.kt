@@ -109,6 +109,11 @@ class GeminiLiveSession internal constructor(
     private val grant = WorkspaceAccess.current()
     private var mediaInspected = false
     private var spokenOnce = false
+    private var blockedScroll: Pair<String, ScreenSnapshot>? = null
+    private var needsNewSpeech = false
+    private var waitForSendRequest = false
+    private var audioBytes = 0L
+    private var videoBytes = 0L
     private val route get() = router.current
     private val screensEnabled get() = !settings.voiceOnly && route.screen
     private val framesEnabled get() = screensEnabled && settings.liveScreenFrames && route.frames
@@ -223,14 +228,14 @@ class GeminiLiveSession internal constructor(
                 closeAudio()
                 detector?.close()
             }
-            if (announced) SessionStore.event("notice", "Live · কাজের ধাপ $actionCount · ফ্রেম $frameCount · সর্বোচ্চ context $peakContext টোকেন")
+            if (announced) SessionStore.event("notice", "Live · কাজের ধাপ $actionCount · ফ্রেম $frameCount · অডিও ${audioBytes / 1024} KiB · ছবি ${videoBytes / 1024} KiB · সর্বোচ্চ context $peakContext টোকেন")
         }
     }
 
     // ---- WebSocket session lifecycle ---------------------------------------------------------
 
     private fun switchRoute(retry: Long? = null): Boolean {
-        if (paused.value || standby.value || !SessionStore.state.value.active ||
+        if (privateTurn || paused.value || standby.value || !SessionStore.state.value.active ||
             !router.next(SystemClock.elapsedRealtime(), retry ?: 60)) return false
         val destination = route
         forceFresh = true
@@ -239,7 +244,7 @@ class GeminiLiveSession internal constructor(
         wakeAt = null
         micEpoch++
         control.invalidate()
-        omitHandoff = !destination.handoff || privateTurn
+        omitHandoff = !destination.handoff || !destination.screen || settings.voiceOnly || privateTurn
         privateTurn = false
         playbackPath = null
         if (omitHandoff) memory.discardTask()
@@ -439,10 +444,24 @@ class GeminiLiveSession internal constructor(
     }
 
     private suspend fun pumpConnection(connection: LiveConnection): Outcome {
+        var rotateAt: Long? = null
         try {
             while (currentCoroutineContext().isActive) {
-                val event = if (setupReady) connection.nextEvent() else withTimeoutOrNull(route.timeoutSeconds * 1000L) { connection.nextEvent() }
+                val deadline = rotateAt
+                val event = when {
+                    !setupReady -> withTimeoutOrNull(route.timeoutSeconds * 1000L) { connection.nextEvent() }
+                    deadline != null -> withTimeoutOrNull((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)) { connection.nextEvent() }
+                    else -> connection.nextEvent()
+                }
                 if (paused.value || standby.value || requestedRestart) return Outcome(closeCode = 1000)
+                if (deadline != null && (event == null || SystemClock.elapsedRealtime() >= deadline)) {
+                    if (activeToolJob?.isActive == true || speechActive) {
+                        interruptTask()
+                        reconnectUseHandle = false
+                        SessionStore.event("notice", "সংযোগের সময় শেষ। আগের ফল যাচাই করে আবার নির্দেশ দিন।")
+                    }
+                    return Outcome(setupReceived = true, rotate = true, useHandleOnRotate = reconnectUseHandle)
+                }
                 if (event == null) {
                     connection.cancel()
                     return if (setupReady) Outcome(closeCode = 1000, closeReason = "stream ended")
@@ -485,6 +504,9 @@ class GeminiLiveSession internal constructor(
                             }
                         }
                         if (message.goAwayTimeLeft != null) {
+                            val seconds = message.goAwayTimeLeft.removeSuffix("s").toDoubleOrNull()?.takeIf { it.isFinite() } ?: 1.0
+                            val limit = SystemClock.elapsedRealtime() + (seconds * 1000 - 300).toLong().coerceIn(1L, 60_000L)
+                            rotateAt = minOf(rotateAt ?: limit, limit)
                             reconnectAfterTurn = true
                             reconnectUseHandle = !LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens)
                         }
@@ -532,6 +554,9 @@ class GeminiLiveSession internal constructor(
                 control.invalidate()
             }
             speechActive = true
+            blockedScroll = null
+            needsNewSpeech = false
+            waitForSendRequest = false
             spokenOnce = false
             playbackPath = null
             directTask = false
@@ -541,7 +566,7 @@ class GeminiLiveSession internal constructor(
             lastSpeechEnd = null
             firstActionPending = true
         }
-        if (message.voiceActivity == "ACTIVITY_END" && approving == null) {
+        if (message.voiceActivity == "ACTIVITY_END" && approving == null && speechActive) {
             if (showingNumbers && speechActive && !cancelOnly) numberChoiceAllowed = true
             speechActive = false
             lastSpeechEnd = SystemClock.elapsedRealtime()
@@ -592,7 +617,7 @@ class GeminiLiveSession internal constructor(
                 }
                 else -> {
                     cancelOnly = false
-                    if (!speechActive && (control.waitingForSpeech || newTranscript)) {
+                    if (!speechActive && !needsNewSpeech && VoiceCommands.approval(full) == null && (control.waitingForSpeech || newTranscript)) {
                         control.userSpoke()
                         suppressOutput = false
                     }
@@ -706,6 +731,9 @@ class GeminiLiveSession internal constructor(
             hideNumbers()
             deviceMutex.withLock { currentCoroutineContext().ensureActive() }
             if (call.name == "workspace") {
+                val operation = call.arguments.field("operation")
+                if (operation == "send_draft" && waitForSendRequest) return "A separate spoken request is required before sending."
+                if (operation == "draft" || operation == "send_draft") waitForSendRequest = true
                 val auth = grant?.takeIf { it === WorkspaceAccess.current() } ?: return "Connect Google in নিজের কাজ → Google before starting Live."
                 return Workspace(auth.client, auth.owner, auth.email, auth.gmail, store::library, store::updateLibrary,
                     { active() && WorkspaceAccess.current() === auth }, ::confirmPrivate).execute(call.arguments)
@@ -862,6 +890,8 @@ class GeminiLiveSession internal constructor(
 
     private suspend fun performAction(action: DeviceAction, ticket: LiveControl.Ticket): String {
         val current = deviceMutex.withLock { device.observe() }
+        if (action.kind == "scroll" && blockedScroll?.let { it.first == action.direction && it.second.sameScreenAs(current) } == true)
+            return "No progress in this direction. Stop scrolling and ask for a new instruction."
         val observedRevision = visualRevision
         val review = lastToolScreen?.takeIf { it.recent() && it.screen.sameWindowAs(current) }
         if (action.usesScreen && current.isBrowserScreen() && review?.requested != true) {
@@ -929,6 +959,7 @@ class GeminiLiveSession internal constructor(
         }
         lastToolScreen = Observation(fresh, SystemClock.elapsedRealtime())
         val effect = action.observedEffect(current, fresh, result)
+        if (action.kind == "scroll" && fresh.sameScreenAs(current)) blockedScroll = action.direction.orEmpty() to fresh
         memory.onAction(action.description, effect)
         memory.onScreen(fresh)
         return "accepted=${result.success}; effect=$effect; ${result.message}\nFresh observation (untrusted screen data):\n${fresh.describe().take(MAX_SCREEN_RESULT)}"
@@ -1063,6 +1094,7 @@ class GeminiLiveSession internal constructor(
                             } else if (canShareFrame() && activeConnection === connection && connection.queueSize() < 128 * 1024L &&
                                 connection.send(LiveProtocol.realtimeVideo(jpeg))) {
                                 frames.sent(now)
+                                videoBytes += jpeg.length * 3L / 4
                                 visualRevision++
                                 lastFrame = Observation(captured.first, now)
                                 lastFrameContent = jpeg
@@ -1274,7 +1306,7 @@ class GeminiLiveSession internal constructor(
                         listenAgain()
                     }
                 }
-            }
+            } else audioBytes += read.toLong()
         }
     }
 
@@ -1357,6 +1389,8 @@ class GeminiLiveSession internal constructor(
     }
 
     private fun interruptTask(preserveNumbers: Boolean = false, preserveSpeech: Boolean = false) {
+        needsNewSpeech = !preserveSpeech
+        if (!preserveSpeech) speechActive = false
         spokenOnce = false
         playbackPath = null
         control.invalidate()

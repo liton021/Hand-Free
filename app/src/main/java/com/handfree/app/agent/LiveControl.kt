@@ -116,6 +116,12 @@ fun DeviceAction.observedEffect(before: ScreenSnapshot, after: ScreenSnapshot, r
     if (!result.success) return "rejected"
     if (after.packageName in setOf("locked", "unavailable", "") || after.protectedWindow) return "unverified"
     return when (kind) {
+        "set_progress" -> {
+            val original = before.nodes.firstOrNull { it.id == nodeId }
+            val goal = original?.slider?.target(percent ?: return "unverified") ?: return "unverified"
+            val reading = after.nodes.singleOrNull { it.viewId == original.viewId && it.path == original.path && it.bounds == original.bounds && !it.password }?.slider
+            if (after.sameWindowAs(before) && reading != null && kotlin.math.abs(reading.current - goal) < .001f) "slider_verified" else "unverified"
+        }
         "launch_app" -> if (packageName == after.packageName) "app_visible" else "unverified"
         "type_text" -> {
             val original = before.nodes.firstOrNull { it.id == nodeId }

@@ -12,6 +12,7 @@ import com.handfree.app.agent.*
 import com.handfree.app.data.AppSettings
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
 
 @Composable
 fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
@@ -27,7 +28,7 @@ fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
     }
     routes.forEachIndexed { i, item ->
         fun update(next: LiveRoute) = change(draft.copy(liveRoutes = routes.toMutableList().apply { this[i] = next }))
-        fun edit(next: LiveRoute) = update(next.copy(authorized = false))
+        fun edit(next: LiveRoute) = update(next.copy(authorized = false, tested = false))
         HorizontalDivider()
         Text("${i + 1}. ${item.host.ifBlank { "নতুন সংযোগ" }}", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(item.endpoint, { edit(item.copy(endpoint = it.trim())) }, label = { Text("HTTPS base URL / পূর্ণ WSS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("route-url-$i"))
@@ -45,13 +46,18 @@ fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
             SettingSwitch("ছবি পাঠান", "মূল ফ্রেম সেটিংও চালু থাকতে হবে।", item.frames) { edit(item.copy(frames = it)) }
             SettingSwitch("আগের কাজের সারাংশ", "সাম্প্রতিক কথোপকথন ও কাজের সংক্ষিপ্ত তথ্যও এই সেবায় যাবে।", item.handoff) { edit(item.copy(handoff = it)) }
         }
-        SettingSwitch("এই সেবাকে বিশ্বাস করি", "সংযোগ হলে মাইকের অডিও ও নির্বাচিত তথ্য ${item.host} পাবে।", item.authorized, "route-consent-$i") { update(item.copy(authorized = it)) }
-        key(item) {
+        SettingSwitch("এই সেবাকে বিশ্বাস করি", "সংযোগ হলে মাইকের অডিও ও নির্বাচিত তথ্য ${item.host} পাবে।", item.authorized, "route-consent-$i") { update(item.copy(authorized = it, tested = false)) }
+        if (item.tested) Text("Live সংযোগ পরীক্ষিত", color = Signal)
+        key(draft, i) {
             val scope = rememberCoroutineScope()
             var status by remember { mutableStateOf("") }
             TextButton(onClick = {
                 status = "পরীক্ষা চলছে…"
-                scope.launch { status = item.error() ?: checkLive(item, draft.googleLiveVoice) }
+                scope.launch {
+                    status = item.error() ?: checkLive(item, draft.googleLiveVoice).orEmpty()
+                    ensureActive()
+                    if (status.isEmpty()) update(item.copy(tested = true))
+                }
             }, enabled = item.authorized && status != "পরীক্ষা চলছে…") { Text("নীরব নমুনা দিয়ে সংযোগ পরীক্ষা") }
             if (status.isNotEmpty()) Text(status, color = Slate)
         }
@@ -63,11 +69,13 @@ fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
     if (routes.size < 6) OutlinedButton({ change(draft.copy(liveRoutes = routes + LiveRoute())) }, modifier = Modifier.testTag("new-route")) { Text("সংযোগ যোগ করুন") }
 }
 
-private suspend fun checkLive(route: LiveRoute, voice: String): String = try {
-    withTimeoutOrNull(route.timeoutSeconds * 1000L) {
+private suspend fun checkLive(route: LiveRoute, voice: String): String? = try {
+    val passed = withTimeoutOrNull(route.timeoutSeconds * 1000L) {
         val socket = LiveTransport().openProfile(route)
         try {
-            check(socket.send(LiveProtocol.setup(route.model, "Connectivity check only; do not request actions.", voice, 65000)))
+            val probe = buildJsonObject { put("name", "connection_check"); put("description", "Return the connectivity test result.") }
+            check(socket.send(LiveProtocol.setup(route.model, "Connectivity check. Call connection_check once when asked, then finish.", voice, 65000,
+                extraTools = listOf(probe), screenTools = false)))
             val reply = socket.nextEvent() as? LiveTransportEvent.Message
             check(reply != null && LiveProtocol.parse(reply.text).setupComplete)
             check(socket.send(LiveProtocol.realtimeAudio(ByteArray(1280))))
@@ -77,8 +85,22 @@ private suspend fun checkLive(route: LiveRoute, voice: String): String = try {
                 try { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, jpeg) } finally { bitmap.recycle() }
                 check(socket.send(LiveProtocol.realtimeVideo(jpeg.toByteArray())))
             }
-            "Live সেটআপ সফল। নীরব নমুনা পাঠানো হয়েছে।"
+            check(socket.send(buildJsonObject { putJsonObject("realtimeInput") { put("text", "Call connection_check now.") } }))
+            var replied = false
+            while (true) {
+                val event = socket.nextEvent() as? LiveTransportEvent.Message ?: error("Disconnected")
+                val message = LiveProtocol.parse(event.text)
+                check(message.error == null && !message.interrupted)
+                if (message.toolCalls.isNotEmpty()) {
+                    val call = message.toolCalls.single()
+                    check(!replied && call.id.isNotBlank() && call.name == "connection_check")
+                    check(socket.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name, "OK")))))
+                    replied = true
+                } else if (replied && message.turnComplete && message.interactionStatus != "IN_PROGRESS") break
+            }
+            true
         } finally { socket.close() }
-    } ?: "সময় শেষ। URL ও নেটওয়ার্ক দেখুন।"
+    }
+    if (passed == true) null else "সময় শেষ। URL ও নেটওয়ার্ক দেখুন।"
 } catch (cancelled: CancellationException) { throw cancelled }
 catch (_: Exception) { "Live সেটআপ ব্যর্থ। সেবা, key ও মডেল দেখুন।" }
