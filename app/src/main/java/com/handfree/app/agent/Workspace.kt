@@ -172,7 +172,8 @@ internal class Workspace(
             if (matches.isNotEmpty()) {
                 check(active())
                 update { it.copy(workspace = it.workspace + matches).also { next -> require(next.workspace.size <= 100) } }
-                return "Existing files, no creation: ${matches.keys}"
+                return "Existing files, no creation: " + matches.entries.joinToString { "${it.value.kind} id=${it.key}" } +
+                    if (matches.size > 1) ". Multiple matches. Ask the user to identify the file before writing." else ""
             }
             if (op == "find") return "No matching app-accessible documents."
         }
@@ -186,6 +187,10 @@ internal class Workspace(
         if (data.writes.values.any { it.result == null }) return "Previous write unresolved. Review in নিজের কাজ → Google before writing again."
         require(data.writes.size < 200 && (data.workspace.size < 100 || file != null))
         val before = if (op == "append_doc") get("$DOCS/$id") else null
+        if (before != null && (before.field("documentId") != id || before.field("title") != file?.title ||
+                before.field("revisionId").isBlank() || before["body"] !is JsonObject)) {
+            return "The document changed, is read-only or could not be verified. No write issued. Check the name and editing permissions."
+        }
         if (op == "send_draft") verifyDraft(id, mail(recipient, title, text))
         currentCoroutineContext().ensureActive()
         check(active())

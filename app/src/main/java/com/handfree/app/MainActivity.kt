@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         store = SettingsStore(this)
         personal = savedInstanceState?.getBoolean("personal") == true
         settings = store.load()
@@ -92,16 +93,13 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { consentAction = null },
                     title = { Text("ফোনে কাজ করার অনুমতি") },
                     text = { Text(buildString {
-                        if (settings.live && settings.voiceOnly) append("স্ক্রিন পড়া ও নিয়ন্ত্রণ বন্ধ।\n\n") else append("সক্রিয় সেশনে Hand Free আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়বে, ট্যাপ করবে, লিখবে ও স্ক্রল করবে।\n\n")
-                        if (settings.live) {
-                            if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ডাক শুনলে বা ‘আবার শুনুন’ চাপলে Live চালু হবে। ভুল ডাকেও চালু হতে পারে।\n\n")
-                            append("অডিও যাবে নির্বাচিত সেবায়। অনুমোদিত বিকল্পে স্বয়ংক্রিয়ভাবে সংযোগ বদলাতে পারে। ")
-                            append(settings.routes().joinToString { it.host })
-                            if (settings.allowLibrary || settings.allowMedia) append("। সরাসরি Google Live-এ অনুমোদিত স্মৃতি বা ফাইলের তথ্য ব্যবহার হতে পারে।")
-                            if (!settings.voiceOnly) append(if (settings.liveScreenFrames) "। স্ক্রিনের লেখা ও ছবি যেতে পারে (সেকেন্ডে সর্বোচ্চ একটি)।" else "। শুধু লেখা ও বাটনের তথ্য যেতে পারে।")
-                        } else {
-                            append("আপনার নির্দেশ, স্ক্রিনের লেখা ও অ্যাপের নাম নির্বাচিত মডেলে, প্রয়োজনে ছবি ভিশন সেবায় ও বক্তব্য TTS সেবায় যেতে পারে। ফোনের speech service-ও অনলাইনে কাজ করতে পারে।")
-                        }
+                        if (settings.voiceOnly) append("স্ক্রিন পড়া ও নিয়ন্ত্রণ বন্ধ।\n\n") else append("সক্রিয় সেশনে আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়া, ট্যাপ ও স্ক্রল করা যাবে। অনুমতি দিলে ডকুমেন্টের কার্সরে লেখা যোগ হবে।\n\n")
+                        if (settings.liveSpeakReplies) append("Gemini-এর উত্তর মিডিয়া ভলিউমে শোনা যাবে।\n\n")
+                        if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ভুল ডাকেও Live চালু হতে পারে।\n\n")
+                        append("মাইকের অডিও যাবে নির্বাচিত সেবায়। অনুমোদিত বিকল্পে সংযোগ বদলাতে পারে। ")
+                        append(settings.routes().joinToString { it.host })
+                        if (settings.allowLibrary || settings.allowMedia) append("। সরাসরি Google Live-এ অনুমোদিত স্মৃতি বা ফাইলের তথ্য ব্যবহার হতে পারে।")
+                        if (!settings.voiceOnly) append(if (settings.liveScreenFrames && Build.VERSION.SDK_INT >= 30) "। স্ক্রিনের লেখা ও ছবি যেতে পারে (সেকেন্ডে সর্বোচ্চ একটি)।" else "। শুধু লেখা ও বাটনের তথ্য যেতে পারে।")
                         append("\n\nপাসওয়ার্ড হিসেবে শনাক্ত অংশ ঢেকে দেওয়া হয়। অন্য ব্যক্তিগত তথ্য দৃশ্যমান থাকতে পারে। গোপন স্ক্রিনে যাওয়ার আগে ভাসমান আইকন বা নোটিফিকেশন থেকে বিরতি দিন বা সেশন থামান।")
                     }) },
                     confirmButton = { TextButton(onClick = {
@@ -147,9 +145,9 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         uiError = null
         when {
-            settings.live && !settings.configured -> editing = true
+            !settings.configured -> editing = true
             !settings.disclosureAccepted -> withConsent("start")
-            !(settings.live && settings.voiceOnly) && accessibility != AccessibilityStatus.Connected -> openAccessibility()
+            !settings.voiceOnly && accessibility != AccessibilityStatus.Connected -> openAccessibility()
             else -> requestMicrophone(true)
         }
     }

@@ -6,7 +6,7 @@ import org.junit.Test
 
 class LiveRoutesTest {
     private val custom = LiveRoute("https://example.invalid/prefix/v1beta", "fixture-second", authorized = true, tested = true)
-    private val profile = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveRoutes = listOf(custom), liveKey = "fixture-first")
+    private val profile = AppSettings(liveRoutes = listOf(custom), liveKey = "fixture-first")
 
     @Test fun `only approved encrypted endpoints with independent keys`() {
         assertTrue(custom.url.startsWith("wss://example.invalid/prefix/ws/"))

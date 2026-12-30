@@ -2,6 +2,9 @@ package com.handfree.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
+import androidx.annotation.RequiresApi
+import android.text.InputType
 import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Path
@@ -62,6 +65,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
     private var overlayJob: Job? = null
     private var learnJob: Job? = null
     private var initialObservation: Job? = null
+
+    @RequiresApi(33)
+    override fun onCreateInputMethod(): InputMethod = DocumentInput(this)
 
     override fun onServiceConnected() {
         // A reconnect after process death or a Settings re-toggle gets a new
@@ -264,16 +270,19 @@ class HandFreeAccessibilityService : AccessibilityService() {
                     node.clickable || node.longClickable || node.role.contains("Link", ignoreCase = true) -> 2
                     else -> 3
                 }
-            } else labelled
+            } else labelled.sortedByDescending { it.focused && it.editable && !it.password }
             val ordered = kept.mapIndexed { index, node -> node.copy(id = index + 1) }
             val nodes = ordered.take(browser.maxNodes)
             val (width, height) = displaySize()
             val note = buildString {
+                if (foreground == ActionPolicy.GOOGLE_DOCS) appendLine("Google Docs: use Edit mode, focus the body, then get_screen and insert_text. Never replace the body using type_text.")
                 if (browser.isBrowser) appendLine("Browser: interactive elements are listed first. Enter submits a focused address bar. Web targets can change while the page loads.")
                 if (collected.size > browser.maxNodes || !complete) append("Screen truncated. Scroll to reveal other content.")
             }.trim()
+            val editor = if (Build.VERSION.SDK_INT >= 33 && foreground == ActionPolicy.GOOGLE_DOCS && !teaching && complete && ordered.none { it.password })
+                (inputMethod as? DocumentInput)?.stamp(foreground) else null
             return ScreenSnapshot(foreground, nodes, if (teaching) "" else appList, note, width, height, windowId = root.windowId,
-                localNodes = ordered, treeComplete = complete).also(numbers::hideIfChanged)
+                localNodes = ordered, treeComplete = complete, docsEditor = editor).also(numbers::hideIfChanged)
         } finally { root.recycle() }
     }
 
@@ -290,6 +299,9 @@ class HandFreeAccessibilityService : AccessibilityService() {
             clickable = isClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
             editable = isEditable, scrollable = isScrollable, enabled = isEnabled,
             password = hidden, checked = isChecked, path = path, focused = isFocused,
+            multiline = !hidden && isEditable && (isMultiLine || inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0),
+            selectionStart = if (!hidden && isEditable && isFocused) textSelectionStart else -1,
+            selectionEnd = if (!hidden && isEditable && isFocused) textSelectionEnd else -1,
             longClickable = isLongClickable || actions.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK },
             slider = if (!hidden && actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id })
                 rangeInfo?.takeIf { it.min.isFinite() && it.max.isFinite() && it.max > it.min && it.current in it.min..it.max }
@@ -337,6 +349,12 @@ class HandFreeAccessibilityService : AccessibilityService() {
         val target = old?.let { fresh.remap(it) ?: return ActionResult(false, "The target changed. Re-observe and choose a new action.") }
         val remappedAction = action.copy(nodeId = target?.id)
         if (target?.password == true || target?.enabled == false) return ActionResult(false, "Target is protected or disabled.")
+        if (action.kind == "insert_text") {
+            if (!observed.sameCompleteScreenAs(fresh)) return ActionResult(false, "Editor changed. Call get_screen and review again.")
+            authorizationFailure(action, remappedAction, fresh, approval)?.let { return it }
+            clearPendingScreenEvents()
+            return insertDocumentText(fresh, target, checkNotNull(action.text))
+        }
         val point = action.kind == "tap_point"
         if ((point || action.kind in setOf("swipe", "drag", "zoom_in", "zoom_out")) && !observed.sameCompleteScreenAs(fresh)) {
             return ActionResult(false, "The screen changed or could not be fully verified for coordinates. Re-observe or use a node action.")
@@ -442,6 +460,47 @@ class HandFreeAccessibilityService : AccessibilityService() {
             return ActionResult(false, "The approval is missing, expired, or the screen changed. Ask for a new one after observing.")
         }
         return null
+    }
+
+    private suspend fun insertDocumentText(screen: ScreenSnapshot, target: ScreenNode?, text: String): ActionResult {
+        val session = SessionStore.state.value
+        fun current() = SessionStore.state.value.let { it.canUseScreen && it.sessionId == session.sessionId &&
+            it.taskId == session.taskId && it.phase != SessionPhase.Teaching && HandFreeAccessibilityService.current === this && !displayUnavailable() &&
+            foregroundScreen().let { now -> now.windowId == screen.windowId && now.packageName == screen.packageName } }
+        val unavailable = ActionResult(false, "No safe document cursor. Enter Edit mode and place the cursor. For an authorized Google document use Workspace append_doc on a new instruction.")
+        if (!current()) return unavailable
+        if (Build.VERSION.SDK_INT >= 33) {
+            val input = inputMethod as? DocumentInput
+            if (input != null && input.stamp(screen.packageName) != null) {
+                if (!screen.sameCompleteScreenAs(capture())) return unavailable
+                return input.insert(screen, target, text, ::current)
+            }
+        }
+        // Legacy editors must expose their entire plain text. Do not reconstruct rich or truncated documents.
+        if (target == null || target.role != "android.widget.EditText" || !target.multiline || !target.focused) return unavailable
+        val node = resolve(screen, target.path) ?: return unavailable
+        try {
+            if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || node.isCredentialField() ||
+                !node.snapshot(target.path, target.id).sameTargetAs(target.nativeNode()) ||
+                node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }) return unavailable
+            val raw = node.text.takeUnless { node.isShowingHintText }
+            if (raw is android.text.Spanned && raw.getSpans(0, raw.length, android.text.style.CharacterStyle::class.java).isNotEmpty()) return unavailable
+            val before = raw?.toString().orEmpty()
+            val at = target.selectionStart
+            if (at !in 0..before.length || at != target.selectionEnd || before.length > 8000 ||
+                (screen.packageName == ActionPolicy.GOOGLE_DOCS && before.isNotEmpty()) || before.take(at).endsWith(text)) return unavailable
+            val expected = before.take(at) + text + before.drop(at)
+            currentCoroutineContext().ensureActive()
+            if (!current() || !node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected)
+                })) return unavailable
+            repeat(6) {
+                delay(70)
+                if (current() && node.refresh() && node.isFocused && !node.isCredentialField() && node.text?.toString() == expected)
+                    return ActionResult(true, "Insertion verified in the plain editor.", insertionVerified = true)
+            }
+            return ActionResult(true, "Insertion sent but unverified. Check the document, do not repeat.")
+        } finally { node.recycle() }
     }
 
     private fun setText(node: AccessibilityNodeInfo, text: String, screen: ScreenSnapshot, target: ScreenNode): ActionResult {

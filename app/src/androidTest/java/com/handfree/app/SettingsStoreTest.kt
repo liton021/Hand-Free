@@ -26,24 +26,20 @@ class SettingsStoreTest {
         } finally { store.updateLibrary { old } }
     }
 
-    @Test fun persistsThreeProfilesWithoutPlaintextKeys() {
+    @Test fun persistsLiveProfilesAndExplicitQuietChoiceWithoutPlaintextKeys() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val preferences = context.getSharedPreferences("hand_free_settings", 0)
         val store = SettingsStore(context)
         val original = store.load()
         val settings = AppSettings(
-            agent = ModelConnection(apiKey = "fake-agent-secret", supportsVision = false),
-            vision = ModelConnection.defaults(ModelRole.Vision, ApiProvider.OpenAiCompatible).copy(apiKey = "fake-vision-secret", useAgentKey = false),
-            speech = ModelConnection.defaults(ModelRole.Speech).copy(apiKey = "fake-speech-secret", useAgentKey = false),
-            liveKey = "fake-live-secret", liveSpeakReplies = true, liveVoice = "Kore",
-            visionMode = VisionMode.Separate,
-            voice = "Puck",
+            liveKey = "fake-live-secret", liveSpeakReplies = false, liveVoice = "Puck",
+            liveRoutes = listOf(com.handfree.app.agent.LiveRoute("https://test.invalid", "fake-alternate", tested = true, authorized = true)),
         )
         try {
             store.save(settings)
             assertEquals(settings, store.load())
             val onDisk = preferences.all.values.joinToString()
-            listOf("fake-agent-secret", "fake-vision-secret", "fake-speech-secret", "fake-live-secret").forEach { assertFalse(onDisk.contains(it)) }
+            listOf("fake-alternate", "test.invalid", "fake-live-secret").forEach { assertFalse(onDisk.contains(it)) }
         } finally { store.save(original) }
     }
 }

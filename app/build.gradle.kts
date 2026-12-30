@@ -12,9 +12,31 @@ android {
         applicationId = "com.handfree.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
+        versionCode = 50
         versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "androidApi"
+    productFlavors {
+        create("legacy") {
+            dimension = "androidApi"
+            minSdk = 26
+            versionCode = 50
+        }
+        create("modern") {
+            dimension = "androidApi"
+            minSdk = 33
+            versionCode = 51
+        }
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = false
+        }
     }
 
     buildFeatures { compose = true }
@@ -29,6 +51,8 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // The CI preview is installable; normal release builds remain unsigned for the owner.
+            if (providers.gradleProperty("ciPreviewSigning").orNull == "true") signingConfig = signingConfigs.getByName("debug")
         }
     }
     packaging {

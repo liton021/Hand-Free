@@ -44,7 +44,9 @@ class WorkspaceTest {
                 }
                 url.endsWith(":batchUpdate") -> {
                     assertEquals("rev", body!!.getValue("writeControl").jsonObject.field("requiredRevisionId"))
-                    doc = "before after\n"
+                    val insert = body.getValue("requests").jsonArray.single().jsonObject.getValue("insertText").jsonObject
+                    assertTrue("endOfSegmentLocation" in insert)
+                    doc = doc.removeSuffix("\n") + insert.getValue("text").jsonPrimitive.content + "\n"
                 }
                 url.contains("docs.googleapis.com") -> {
                     put("documentId", "doc-one"); put("title", "notes"); put("revisionId", "rev")
@@ -156,5 +158,20 @@ class WorkspaceTest {
         assertTrue(engine().execute(request("trash", id)).contains("Verified trash"))
         assertTrue(state.workspace.isEmpty())
         assertEquals(4, writes.size)
+    }
+
+    @Test fun bengaliParagraphsPreserveSpacingAndAreNotAppendedTwice() = runTest {
+        engine().execute(request("create_doc", "title" to "notes"))
+        val text = "\n\nআমার প্রথম অনুচ্ছেদ।\nদ্বিতীয় লাইন।\n"
+        val append = request("append_doc", "id" to "doc-one", "text" to text)
+        allow = false
+        assertEquals("Cancelled.", engine().execute(append))
+        assertEquals("before\n", doc)
+        allow = true
+        assertTrue(engine().execute(append).contains("Verified append"))
+        assertTrue(approvals.last().endsWith(text))
+        assertTrue(engine().execute(append).contains("no repeat"))
+        assertEquals("before$text\n", doc)
+        assertEquals(1, writes.count { it.endsWith(":batchUpdate") })
     }
 }

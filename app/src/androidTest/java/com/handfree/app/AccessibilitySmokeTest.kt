@@ -25,7 +25,6 @@ import com.handfree.app.agent.ActionApproval
 import com.handfree.app.agent.DeviceAction
 import com.handfree.app.agent.ScreenSnapshot
 import com.handfree.app.data.AppSettings
-import com.handfree.app.data.VoiceEngine
 import com.handfree.app.session.SessionStore
 import com.handfree.app.session.SessionPhase
 import com.handfree.app.session.SessionControl
@@ -138,11 +137,90 @@ class AccessibilitySmokeTest {
         }
     }
 
+    @Test fun confirmedMultilineInsertionPreservesExistingText() = runBlocking {
+        val test = instrumentation.context
+        test.startActivity(Intent().setClassName(test.packageName, ScreenFixtureActivity::class.java.name)
+            .putExtra("document", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val original = waitForSnapshot("Missing document cursor") { screen ->
+            screen.nodes.any { it.editable && it.focused && it.multiline && it.selectionStart == 6 && it.label == "Start | end" }
+        }
+        automation.waitForIdle(400, 5_000)
+        val body = original.nodes.single { it.editable && it.focused }
+        val text = "বাংলা অনুচ্ছেদ।\nNext line "
+        val action = DeviceAction("insert_text", "ডকুমেন্টে লিখব", body.id, text = text)
+        val service = HandFreeAccessibilityService.current!!
+        assertFalse(withContext(Dispatchers.Main) { service.act(action, original) }.success)
+        val peer = SimulatedLive(instrumentation.context.assets)
+        peer.allowWake.complete(Unit)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, AppSettings(liveKey = "fixture-key", liveScreenFrames = false),
+                AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
+        }
+        try {
+            withTimeout(18_000) {
+                peer.setup.await(); peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                peer.speech("START"); peer.transcript("কার্সরে লেখো"); peer.speech("END")
+                val args = Json.encodeToString(DeviceAction.serializer(), action)
+                peer.call("too-early", "perform_action", args)
+                assertTrue(peer.result("too-early").contains("get_screen"))
+                peer.call("see-editor", "get_screen")
+                assertTrue(peer.result("see-editor").contains("multiline"))
+                peer.call("insert", "perform_action", args)
+                val approval = SessionStore.state.first { it.approvalId != null }
+                assertTrue(approval.confirmation!!.contains(text))
+                assertEquals("Start | end", capture().nodes.single { it.editable }.label)
+                withContext(Dispatchers.Main) { SessionStore.resolveApproval(approval.approvalId!!, true) }
+                val result = peer.result("insert")
+                assertTrue(result.substringBefore('\n'), result.contains("effect=insertion_verified"))
+                if (android.os.Build.VERSION.SDK_INT >= 33) assertTrue(result.contains("editor cursor"))
+                peer.call("duplicate", "perform_action", args)
+                assertTrue(peer.result("duplicate").contains("Do not repeat"))
+                val after = capture()
+                assertTrue(after.sameWindowAs(original))
+                assertEquals("Start $text| end", after.nodes.single { it.editable }.label)
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun directPcmReachesAndroidAndQuietModeStaysSilent() = runBlocking {
+        val pcm = ByteArray(19_200) { i -> if (i % 64 < 32) 4 else -4 }
+        val encoded = Base64.encodeToString(pcm, Base64.NO_WRAP)
+        val message = """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"$encoded","mimeType":"audio/pcm;rate=24000"}}]},"outputTranscription":{"text":"voice fixture"},"turnComplete":true}}"""
+        for (spoken in listOf(true, false)) {
+            val peer = SimulatedLive(instrumentation.context.assets)
+            peer.allowWake.complete(Unit)
+            val total = kotlinx.coroutines.flow.MutableStateFlow(0)
+            val settings = AppSettings(liveKey = "fixture-key", voiceOnly = true).let { if (spoken) it else it.copy(liveSpeakReplies = false) }
+            val job = launch(Dispatchers.Main) {
+                SessionStore.begin(SessionPhase.Connecting)
+                GeminiLiveSession(context, settings, AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read,
+                    onPcmWritten = { n -> total.value += n }).run()
+            }
+            try {
+                withTimeout(15_000) {
+                    assertTrue(peer.setup.await().contains("AUDIO"))
+                    peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                    peer.speech("START"); peer.transcript("কেমন আছো"); peer.speech("END")
+                    peer.receive(message)
+                    SessionStore.state.first { it.events.any { e -> e.text == "voice fixture" } }
+                    if (spoken) total.first { it >= pcm.size } else kotlinx.coroutines.delay(500)
+                    assertEquals(if (spoken) pcm.size else 0, total.value)
+                    peer.speech("START"); peer.transcript("বলে দাও"); peer.speech("END")
+                    peer.receive(message)
+                    val expected = if (spoken) pcm.size * 2 else pcm.size
+                    total.first { it >= expected }
+                    assertEquals(expected, total.value)
+                    assertFalse(peer.frame.isCompleted)
+                }
+            } finally { job.cancelAndJoin() }
+        }
+    }
+
     @Test fun liveLoopWakesStreamsCancelsAndAcceptsACorrection() = runBlocking {
         val fixture = openFixture()
         val search = fixture.nodes.first { it.editable && !it.password && it.label.contains("Search fixture") }
         val peer = SimulatedLive(instrumentation.context.assets)
-        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveWakeWord = true)
+        val settings = AppSettings(liveKey = "fixture-key", liveWakeWord = true)
         val job = launch(Dispatchers.Main) {
             SessionStore.begin(SessionPhase.Connecting)
             GeminiLiveSession(context, settings, AccessibilityDevice(), onStop = SessionStore::finish,
@@ -434,7 +512,7 @@ class AccessibilitySmokeTest {
         val next = SimulatedLive(instrumentation.context.assets)
         first.allowWake.complete(Unit)
         val fallback = LiveRoute("https://backup.invalid", "fixture-alternate", "alternate", screen = false, authorized = true, tested = true)
-        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveRoutes = listOf(fallback),
+        val settings = AppSettings(liveKey = "fixture-key", liveRoutes = listOf(fallback),
             allowMedia = true, allowLibrary = true, liveScreenFrames = false)
         val job = launch(Dispatchers.Main) {
             GeminiLiveSession(context, settings, AccessibilityDevice(), SessionStore::finish, connect = { url, key ->
@@ -479,7 +557,7 @@ class AccessibilitySmokeTest {
         peer.allowWake.complete(Unit)
         val store = SettingsStore(context)
         val original = store.library()
-        val settings = AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true)
+        val settings = AppSettings(liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true)
         val job = launch(Dispatchers.Main) {
             GeminiLiveSession(context, settings, AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
         }
@@ -522,7 +600,7 @@ class AccessibilitySmokeTest {
         val peer = SimulatedLive(instrumentation.context.assets)
         peer.allowWake.complete(Unit)
         val job = launch(Dispatchers.Main) {
-            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false),
+            GeminiLiveSession(context, AppSettings(liveKey = "fixture-key", liveScreenFrames = false),
                 AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
         }
         try {
@@ -559,7 +637,7 @@ class AccessibilitySmokeTest {
         val peer = SimulatedLive(instrumentation.context.assets)
         peer.allowWake.complete(Unit)
         val job = launch(Dispatchers.Main) {
-            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true),
+            GeminiLiveSession(context, AppSettings(liveKey = "fixture-key", liveScreenFrames = false, allowLibrary = true),
                 AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
         }
         try {
@@ -596,7 +674,7 @@ class AccessibilitySmokeTest {
         peers.first().allowWake.complete(Unit)
         var connections = 0
         val job = launch(Dispatchers.Main) {
-            GeminiLiveSession(context, AppSettings(voiceEngine = VoiceEngine.GeminiLive, liveKey = "fixture-key", liveScreenFrames = false),
+            GeminiLiveSession(context, AppSettings(liveKey = "fixture-key", liveScreenFrames = false),
                 AccessibilityDevice(), SessionStore::finish, connect = { _, _ -> peers[connections++].open() }, pcmSource = peers.first()::read).run()
         }
         try {

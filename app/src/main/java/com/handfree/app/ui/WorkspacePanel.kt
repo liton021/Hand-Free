@@ -68,6 +68,7 @@ internal fun WorkspacePanel(library: PersonalLibrary, update: ((PersonalLibrary)
         }.onFailure { failed() }
     }
     Text("Google Workspace", style = MaterialTheme.typography.titleLarge)
+    Text("খোলা Google Docs-এ লিখতে Edit চালু করে কার্সর রাখুন। সরাসরি নতুন ডকুমেন্ট তৈরি করতে বা অনুমোদিত ফাইলের শেষে লিখতে সেশন শুরুর আগে নিচে Google সংযোগ দিন।", color = Slate)
     Text("Hand Free দিয়ে তৈরি বা অনুমতি দেওয়া Drive ফাইল, Sheets ও Docs ব্যবহার করা যাবে। Gmail বাছলে খসড়া ও পাঠানোর অনুমতিও চাইবে। পাঠানোর জন্য আলাদা করে সম্মতি দিতে হবে।", color = Slate)
     Text("সরাসরি Google Live-এ নির্দেশ ও অনুমোদিত ফল যাবে। সংযোগ এই ফোনে সাময়িক। ব্যক্তিগত তথ্যের আগে আপনার সেবার শর্ত দেখুন।", color = Slate)
     val grant = access?.takeIf { it.current() }

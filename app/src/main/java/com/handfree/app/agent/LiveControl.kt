@@ -116,6 +116,7 @@ fun DeviceAction.observedEffect(before: ScreenSnapshot, after: ScreenSnapshot, r
     if (!result.success) return "rejected"
     if (after.packageName in setOf("locked", "unavailable", "") || after.protectedWindow) return "unverified"
     return when (kind) {
+        "insert_text" -> if (after.sameWindowAs(before) && result.insertionVerified) "insertion_verified" else "unverified"
         "set_progress" -> {
             val original = before.nodes.firstOrNull { it.id == nodeId }
             val goal = original?.slider?.target(percent ?: return "unverified") ?: return "unverified"

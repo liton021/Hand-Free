@@ -5,8 +5,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.Transient
-import kotlinx.serialization.json.JsonArray
 
 /**
  * How long to wait for the screen to settle after an action. Navigation needs more time than a
@@ -14,7 +12,7 @@ import kotlinx.serialization.json.JsonArray
  */
 fun DeviceAction.settleMillis(): Long = when (kind) {
     "scroll", "swipe" -> 320
-    "type_text" -> 350
+    "type_text", "insert_text" -> 350
     "tap", "tap_point", "long_press" -> 450
     "back", "home", "recents", "notifications" -> 600
     "press_enter" -> 800
@@ -51,12 +49,15 @@ data class DeviceAction(
         kind !in kinds -> "Unsupported action: $kind"
         waitMillis != null && (kind != "wait" || waitMillis !in 200..5000) -> "Only wait accepts wait_ms, 200 through 5000."
         kind in targetedKinds && nodeId == null -> "A current node_id is required."
-        nodeId != null && kind != "scroll" && kind !in targetedKinds -> "This action does not accept a node_id."
+        nodeId != null && kind !in setOf("scroll", "insert_text") && kind !in targetedKinds -> "This action does not accept a node_id."
         nodeId != null && nodeId < 1 -> "Invalid node_id."
         kind == "set_progress" && (percent == null || !percent.isFinite() || percent !in 0f..100f) -> "Specify a slider percentage in 0..100."
         kind != "set_progress" && percent != null -> "Only a slider accepts percent."
         kind == "type_text" && (text == null || text.length > 4000) -> "Text is required (maximum 4000 characters)."
-        kind == "type_text" && text.orEmpty().any { it.isISOControl() } -> "Text must not contain newlines or control characters."
+        kind == "type_text" && text.orEmpty().any { it.isISOControl() } -> "No control characters in type_text. For a document use insert_text."
+        kind == "insert_text" && (text.isNullOrBlank() || text.length > 4000 || text.any {
+            (it.isISOControl() && it != '\n') || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069'
+        }) -> "Use 1 to 4000 document characters including plain line breaks only."
         kind == "launch_app" && packageName.isNullOrBlank() -> "package_name is required."
         kind == "open_url" && !validUrl(url) -> "A plain http or https URL is required."
         kind == "scroll" && direction !in setOf("up", "down", "left", "right") -> "Invalid scroll direction."
@@ -76,7 +77,7 @@ data class DeviceAction(
         private val navigationKinds = setOf("back", "home", "recents", "notifications")
         private val targetedKinds = setOf("tap", "long_press", "type_text", "press_enter", "drag", "set_progress", "zoom_in", "zoom_out")
         val kinds = setOf(
-            "tap", "tap_point", "long_press", "type_text", "press_enter", "scroll", "swipe",
+            "tap", "tap_point", "long_press", "type_text", "insert_text", "press_enter", "scroll", "swipe",
             "back", "home", "recents", "notifications", "launch_app", "open_url", "wait",
             "set_progress", "drag", "zoom_in", "zoom_out",
         )
@@ -114,6 +115,9 @@ data class ScreenNode(
     val actionLabel: String = "",
     val slider: Slider? = null,
     val inherited: Boolean = false,
+    val multiline: Boolean = false,
+    val selectionStart: Int = -1,
+    val selectionEnd: Int = -1,
 ) {
     fun nativeNode() = if (inherited) copy(label = "", inherited = false) else this
     /** IDs are display order; compare the underlying path, content and state. */
@@ -134,6 +138,7 @@ data class ScreenSnapshot(
     val protectedWindow: Boolean = false,
     internal val localNodes: List<ScreenNode>? = null,
     internal val treeComplete: Boolean = true,
+    internal val docsEditor: EditorStamp? = null,
 ) {
     // Keep the provider's node budget separate from local target and screen checks.
     internal val observedNodes: List<ScreenNode> get() = localNodes ?: nodes
@@ -146,7 +151,7 @@ data class ScreenSnapshot(
         windowId == other.windowId && width == other.width && height == other.height
 
     fun sameScreenAs(other: ScreenSnapshot): Boolean = sameWindowAs(other) &&
-        observedNodes == other.observedNodes && protectedWindow == other.protectedWindow && treeComplete == other.treeComplete
+        observedNodes == other.observedNodes && protectedWindow == other.protectedWindow && treeComplete == other.treeComplete && docsEditor == other.docsEditor
 
     fun sameCompleteScreenAs(other: ScreenSnapshot): Boolean = treeComplete && other.treeComplete && sameScreenAs(other)
 
@@ -154,6 +159,7 @@ data class ScreenSnapshot(
         appendLine("Screen: $token; app: $packageName")
         if (width > 0 && height > 0) appendLine("Full display: ${width}x$height pixels; image coordinates are fractions of this display.")
         if (note.isNotBlank()) appendLine(note)
+        if (docsEditor != null) appendLine("Focused Google Docs document cursor available. Use insert_text without node_id for the document body.")
         nodes.forEach { node ->
             append("[${node.id}] ${node.role.substringAfterLast('.')} ")
             append(if (node.password) "[password hidden]" else node.label.take(180))
@@ -166,6 +172,7 @@ data class ScreenSnapshot(
             if (node.clickable) append(" clickable")
             if (node.longClickable) append(" long-pressable")
             if (node.editable) append(" editable")
+            if (node.multiline) append(" multiline")
             if (node.focused && !node.password) append(" focused")
             if (node.scrollable) append(" scrollable")
             node.slider?.let { append(" slider=${it.percentage}%") }
@@ -206,42 +213,14 @@ data class ScreenSnapshot(
     }
 }
 
-@Serializable
-data class ChatMessage(
-    val role: String,
-    val content: String? = null,
-    @SerialName("tool_calls") val toolCalls: List<ToolCall>? = null,
-    @SerialName("tool_call_id") val toolCallId: String? = null,
-    @Transient val image: ScreenImage? = null,
-    @Transient val providerParts: JsonArray? = null,
-)
+/** Opaque editor identity and selection generation. Never include surrounding text in a tool result. */
+data class EditorStamp(val identity: Long, val revision: Long)
 
-@Serializable
-data class ToolCall(val id: String, val type: String = "function", val function: ToolFunction, @Transient val providerId: String? = null)
+class ProviderException(message: String) : java.io.IOException(message)
 
-@Serializable
-data class ToolFunction(val name: String, val arguments: String)
-
-data class ActionResult(val success: Boolean, val message: String)
+data class ActionResult(val success: Boolean, val message: String, val insertionVerified: Boolean = false)
 
 data class ScreenImage(val base64: String, val mimeType: String = "image/png", val width: Int, val height: Int)
-
-data class ScreenInspection(val screenToken: String, val description: String, val image: ScreenImage? = null)
-
-fun interface ScreenInspector {
-    suspend fun inspect(question: String, screen: ScreenSnapshot): ScreenInspection
-}
-
-fun interface AgentModel {
-    suspend fun next(messages: List<ChatMessage>): ChatMessage
-}
-
-/** Text can be previewed while the provider assembles a complete tool turn. */
-interface StreamingAgentModel : AgentModel {
-    suspend fun streamNext(messages: List<ChatMessage>, onText: (String) -> Unit): ChatMessage
-
-    override suspend fun next(messages: List<ChatMessage>): ChatMessage = streamNext(messages) {}
-}
 
 interface DeviceController {
     suspend fun observe(): ScreenSnapshot

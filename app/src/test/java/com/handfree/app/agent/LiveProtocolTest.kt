@@ -37,7 +37,8 @@ class LiveProtocolTest {
         val kinds = declarations.first().jsonObject.getValue("parametersJsonSchema").jsonObject
             .getValue("properties").jsonObject.getValue("kind").jsonObject.getValue("enum").jsonArray
             .map { it.jsonPrimitive.content }
-        assertTrue(kinds.containsAll(listOf("press_enter", "open_url")))
+        assertEquals(DeviceAction.kinds, kinds.toSet())
+        assertTrue(kinds.containsAll(listOf("press_enter", "open_url", "insert_text")))
         val compression = setup.getValue("contextWindowCompression").jsonObject
         assertEquals("52000", compression.getValue("triggerTokens").jsonPrimitive.content)
         assertEquals("8000", compression.getValue("slidingWindow").jsonObject.getValue("targetTokens").jsonPrimitive.content)
@@ -69,11 +70,11 @@ class LiveProtocolTest {
 
     @Test fun `parses audio transcriptions interruption usage and voice activity`() {
         val message = LiveProtocol.parse(
-            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQID","mimeType":"audio/pcm;rate=24000"}}]},"inputTranscription":{"text":"হোমে যাও"},"outputTranscription":{"text":"যাচ্ছি"},"interrupted":true,"generationComplete":false,"turnComplete":false},"usageMetadata":{"promptTokenCount":100,"responseTokenCount":25,"totalTokenCount":125},"voiceActivity":{"type":"ACTIVITY_START"}}""",
+            """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQIDBA==","mimeType":"audio/pcm;rate=24000"}}]},"inputTranscription":{"text":"হোমে যাও"},"outputTranscription":{"text":"যাচ্ছি"},"interrupted":true,"generationComplete":false,"turnComplete":false},"usageMetadata":{"promptTokenCount":100,"responseTokenCount":25,"totalTokenCount":125},"voiceActivity":{"type":"ACTIVITY_START"}}""",
         )
         assertFalse(message.setupComplete)
         assertEquals(1, message.audio.size)
-        assertArrayEquals(byteArrayOf(1, 2, 3), message.audio.single().bytes)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), message.audio.single().bytes)
         assertEquals("audio/pcm;rate=24000", message.audio.single().mimeType)
         assertEquals("হোমে যাও", message.inputTranscription)
         assertEquals("যাচ্ছি", message.outputTranscription)
@@ -100,6 +101,18 @@ class LiveProtocolTest {
         assertEquals("30s", control.goAwayTimeLeft)
         assertEquals("h2", control.resumptionHandle)
         assertEquals(true, control.resumable)
+    }
+
+    @Test fun `accepts PCM variants and reports unsupported or broken audio`() {
+        fun parse(data: String, format: String) = LiveProtocol.parse("""{"server_content":{"model_turn":{"parts":[{"inline_data":{"mime_type":"$format","data":"$data"}}]},"turn_complete":true}}""")
+        val good = parse("-___AA==", "Audio/PCM; rate=24000; channels=1")
+        assertTrue(good.turnComplete)
+        assertFalse(good.invalidAudio)
+        assertArrayEquals(byteArrayOf(-5,-1,-1,0),good.audio.single().bytes)
+        for (bad in listOf(parse("AQID", "audio/pcm"), parse("@@", "audio/pcm"), parse("AQI=", "audio/pcm;rate=16000"), parse("AQI=", "audio/mp3"))) {
+            assertTrue(bad.invalidAudio)
+            assertTrue(bad.audio.isEmpty())
+        }
     }
 
     @Test fun `provider error text is not echoed and malformed JSON fails`() {

@@ -54,7 +54,7 @@ fun LiveProviders(draft: AppSettings, change: (AppSettings) -> Unit) {
             TextButton(onClick = {
                 status = "পরীক্ষা চলছে…"
                 scope.launch {
-                    status = item.error() ?: checkLive(item, draft.googleLiveVoice).orEmpty()
+                    status = item.error() ?: checkLive(item, draft.liveVoice).orEmpty()
                     ensureActive()
                     if (status.isEmpty()) update(item.copy(tested = true))
                 }

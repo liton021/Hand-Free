@@ -33,6 +33,7 @@ data class LiveToolResult(val id: String, val name: String, val result: String)
 data class LiveServerMessage(
     val setupComplete: Boolean = false,
     val audio: List<LiveAudioChunk> = emptyList(),
+    val invalidAudio: Boolean = false,
     val inputTranscription: String? = null,
     val interimInputTranscription: String? = null,
     val outputTranscription: String? = null,
@@ -56,11 +57,6 @@ object LiveProtocol {
     const val AUDIO_INPUT_MIME = "audio/pcm;rate=16000"
     const val AUDIO_OUTPUT_MIME = "audio/pcm;rate=24000"
     const val VIDEO_MIME = "image/jpeg"
-
-    private val performAction: JsonObject = HttpAgentModel.TOOLS
-        .map { it.jsonObject }
-        .first { it["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull == "perform_action" }
-        .getValue("function").jsonObject
 
     private val getScreen = buildJsonObject {
         put("name", "get_screen")
@@ -94,16 +90,34 @@ object LiveProtocol {
         }
     }
 
-    private val performActionParameters: JsonObject = run {
-        val parameters = performAction.getValue("parameters").jsonObject
-        val properties = parameters.getValue("properties").jsonObject
-        fun updated(name: String, description: String): JsonObject =
-            JsonObject(properties.getValue(name).jsonObject + ("description" to JsonPrimitive(description)))
-        val liveProperties = JsonObject(properties + mapOf<String, JsonElement>(
-            "x" to updated("x", "For tap_point only: normalized full-screen x; requires a current visual frame and user confirmation."),
-            "y" to updated("y", "For tap_point only: normalized full-screen y."),
-        ))
-        JsonObject(parameters + ("properties" to liveProperties))
+    private val performActionParameters = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            fun field(name: String, type: String, description: String) = putJsonObject(name) {
+                put("type", type); put("description", description)
+            }
+            putJsonObject("kind") {
+                put("type", "string"); putJsonArray("enum") { DeviceAction.kinds.forEach { add(JsonPrimitive(it)) } }
+            }
+            field("description", "string", "Describe this single action to the user, briefly in Bengali.")
+            field("node_id", "integer", "Latest visible target ID. For insert_text use the focused document editor. Omit only for the explicitly reported Google Docs cursor, navigation or untargeted actions.")
+            field("text", "string", "type_text replaces a single-line field, no newlines. insert_text adds original text including newlines at the focused document cursor with local confirmation. No secrets, no Enter or submission.")
+            field("direction", "string", "For scroll: up, down, left, right (direction of content to reveal).")
+            field("scroll_amount", "number", "Scroll fraction 0.1 to 1; use 0.15 for একটু, 1 for a page.")
+            field("percent", "number", "Slider target 0 to 100. Requires node_id.")
+            field("wait_ms", "integer", "Interruptible wait of 200 to 5000 milliseconds.")
+            field("package_name", "string", "For launch_app: exact launchable package or app label.")
+            field("url", "string", "For open_url: a plain HTTP(S) address.")
+            for (name in listOf("x", "y", "start_x", "start_y", "end_x", "end_y")) {
+                putJsonObject(name) {
+                    put("type", "number"); put("minimum", 0.05); put("maximum", 0.95)
+                    put("description", if (name.length == 1) "tap_point only: full-display fraction, requires a fresh matching frame and approval." else "Full-display fraction for swipe or drag.")
+                }
+            }
+            field("sensitive", "boolean", "True for sending, calling, posting, deleting, submitting and sensitive settings. Payment submission is user-only.")
+        }
+        putJsonArray("required") { add(JsonPrimitive("kind")); add(JsonPrimitive("description")) }
+        put("additionalProperties", false)
     }
 
     private val defaultTools: JsonArray = buildJsonArray {
@@ -232,18 +246,26 @@ object LiveProtocol {
 
     fun parse(raw: String): LiveServerMessage {
         val root = Json.parseToJsonElement(raw).jsonObject
-        val server = root["serverContent"] as? JsonObject
+        val server = (root["serverContent"] ?: root["server_content"]) as? JsonObject
         val audio = mutableListOf<LiveAudioChunk>()
-        val parts = (server?.get("modelTurn") as? JsonObject)?.get("parts") as? JsonArray
+        var invalidAudio = false
+        val parts = ((server?.get("modelTurn") ?: server?.get("model_turn")) as? JsonObject)?.get("parts") as? JsonArray
         parts.orEmpty().forEach { element ->
             val part = element as? JsonObject ?: return@forEach
             val inline = (part["inlineData"] ?: part["inline_data"]) as? JsonObject ?: return@forEach
             val data = inline["data"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val mime = (inline["mimeType"] ?: inline["mime_type"])?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() } ?: AUDIO_OUTPUT_MIME
-            if (!mime.startsWith("audio/")) return@forEach
-            val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) audio += LiveAudioChunk(bytes, mime)
+            val format = mime.lowercase().split(';').map { it.trim().replace(" ", "") }
+            if (!format.first().startsWith("audio/")) return@forEach
+            val pcm = format.first() == "audio/pcm" && format.drop(1).all {
+                it in setOf("", "rate=24000", "channels=1", "encoding=s16le")
+            }
+            val bytes = if (pcm && data.length <= 2_000_000) runCatching {
+                Base64.getDecoder().decode(data.replace("\n", "").replace("\r", "").replace('-', '+').replace('_', '/'))
+            }.getOrNull() else null
+            if (bytes == null || bytes.isEmpty() || bytes.size % 2 != 0) invalidAudio = true
+            else audio += LiveAudioChunk(bytes, mime)
         }
         val toolCalls = (root["toolCall"] as? JsonObject)?.get("functionCalls")?.jsonArray?.toList().orEmpty().mapNotNull { element ->
             val call = element as? JsonObject ?: return@mapNotNull null
@@ -276,14 +298,15 @@ object LiveProtocol {
             else -> "Live সেবা একটি ত্রুটি পাঠিয়েছে।"
         }
         return LiveServerMessage(
-            setupComplete = root["setupComplete"] != null,
+            setupComplete = root["setupComplete"] != null || root["setup_complete"] != null,
             audio = audio,
-            inputTranscription = server?.get("inputTranscription")?.textValue(),
+            invalidAudio = invalidAudio,
+            inputTranscription = (server?.get("inputTranscription") ?: server?.get("input_transcription"))?.textValue(),
             interimInputTranscription = server?.get("interimInputTranscription")?.textValue(),
-            outputTranscription = server?.get("outputTranscription")?.textValue(),
+            outputTranscription = (server?.get("outputTranscription") ?: server?.get("output_transcription"))?.textValue(),
             interrupted = server?.get("interrupted")?.jsonPrimitive?.booleanOrNull == true,
             generationComplete = server?.get("generationComplete")?.jsonPrimitive?.booleanOrNull == true,
-            turnComplete = server?.get("turnComplete")?.jsonPrimitive?.booleanOrNull == true,
+            turnComplete = (server?.get("turnComplete") ?: server?.get("turn_complete"))?.jsonPrimitive?.booleanOrNull == true,
             waitingForInput = server?.get("waitingForInput")?.jsonPrimitive?.booleanOrNull == true,
             interactionStatus = server?.get("interactionStatus")?.jsonPrimitive?.contentOrNull,
             toolCalls = toolCalls,

@@ -50,7 +50,7 @@ data class LiveRoute(
 }
 
 fun AppSettings.routes(): List<LiveRoute> {
-    val google = LiveRoute(GOOGLE_LIVE, googleLiveKey, liveModel, authorized = true, frames = liveScreenFrames, tested = true)
+    val google = LiveRoute(GOOGLE_LIVE, liveKey, liveModel, authorized = true, frames = liveScreenFrames, tested = true)
     return if (customFirst && liveRoutes.isNotEmpty()) liveRoutes + listOfNotNull(google.takeIf { it.key.isNotBlank() })
         else listOf(google) + liveRoutes
 }

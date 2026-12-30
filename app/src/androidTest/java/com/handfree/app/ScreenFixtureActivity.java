@@ -31,6 +31,29 @@ public class ScreenFixtureActivity extends Activity {
         status.setText("Visible test screen");
         screen.addView(status);
 
+        if (getIntent().getBooleanExtra("document", false)) {
+            EditText body = new EditText(this);
+            body.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            body.setImeOptions(EditorInfo.IME_ACTION_NONE);
+            body.setText("Start | end");
+            body.setMinLines(3);
+            body.setShowSoftInputOnFocus(false);
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                // Simulate an editor which accepts keyboard input but refuses whole-field replacement.
+                body.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
+                        if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) return false;
+                        return super.performAccessibilityAction(host, action, args);
+                    }
+                });
+            }
+            screen.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
+            setContentView(screen);
+            body.requestFocus();
+            body.setSelection(6);
+            return;
+        }
+
         if (getIntent().getBooleanExtra("precision", false)) {
             status.setText("Canvas ready");
             Button battery = new Button(this);

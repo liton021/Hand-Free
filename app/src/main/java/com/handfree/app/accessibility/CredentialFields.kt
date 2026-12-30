@@ -12,6 +12,11 @@ private val camelCase = Regex("([a-z])([A-Z])")
 internal fun AccessibilityNodeInfo.isCredentialField(): Boolean {
     if (isPassword) return true
     if (!isEditable) return false
+    val metadata = "${viewIdResourceName.orEmpty().substringAfterLast('/')} ${hintText ?: ""} ${contentDescription ?: ""}"
+    return protectedInput(inputType, metadata)
+}
+
+internal fun protectedInput(inputType: Int, metadata: String): Boolean {
     val variation = inputType and InputType.TYPE_MASK_VARIATION
     val secureInput = when (inputType and InputType.TYPE_MASK_CLASS) {
         InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -19,6 +24,5 @@ internal fun AccessibilityNodeInfo.isCredentialField(): Boolean {
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
         else -> false
     }
-    val metadata = "${viewIdResourceName.orEmpty().substringAfterLast('/')} ${hintText ?: ""} ${contentDescription ?: ""}"
     return secureInput || credentialHint.containsMatchIn(camelCase.replace(metadata, "$1 $2").replace('_', ' '))
 }

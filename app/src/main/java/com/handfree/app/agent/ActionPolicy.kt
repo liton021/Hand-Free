@@ -14,6 +14,7 @@ data class PolicyDecision(
 )
 
 object ActionPolicy {
+    const val GOOGLE_DOCS = "com.google.android.apps.docs.editors.docs"
     private val sensitive = Regex(
         "(?i)(\\b(send|submit|dial|call|post|publish|delete|remove|uninstall|order|subscribe|bookmark|sign out|log out|change account|turn off|turn on|overwrite|replace|share|allow)\\b|পাঠা|জমা দিন|মুছ|ডিলিট|কল করুন|ফোন করুন|প্রকাশ|পোস্ট করুন|প্রতিস্থাপন|ওভাররাইট|শেয়ার|শেয়ার)",
     )
@@ -69,6 +70,25 @@ object ActionPolicy {
         val appStore = screen.packageName in setOf("com.android.vending", "com.sec.android.app.samsungapps")
         if (isRestrictedSettingsScreen(screen) && action.usesScreen && action.kind != "scroll") {
             return manual("Installation, device administration, reset and Hand Free access changes are user-only.")
+        }
+        if (action.kind == "insert_text") {
+            if (action.validationError() != null || !screen.treeComplete || !allowsSwipe(screen) || screen.isBrowserScreen() ||
+                communication || systemSettings || screen.packageName in setOf("", "unavailable", "com.google.android.gm") ||
+                screen.observedNodes.any { it.password || (it.clickable && payment.containsMatchIn(it.policyLabels())) }) {
+                return manual("Document insertion is unavailable on this screen. Never substitute Enter, paste or a form submission.")
+            }
+            if (action.nodeId == null) {
+                if (screen.packageName != GOOGLE_DOCS || screen.docsEditor == null) return manual("No verified Google Docs cursor. Enter edit mode and place the cursor, then get_screen again.")
+            } else if (node == null || !node.enabled || !node.focused || !node.editable || !node.multiline ||
+                node.selectionStart < 0 || node.selectionStart != node.selectionEnd ||
+                screen.observedNodes.count { it.editable && it.focused } != 1) {
+                return manual("Place a single cursor in a multiline document field without selecting text, then call get_screen.")
+            }
+            return confirm()
+        }
+        if (action.kind == "type_text" && (node?.multiline == true || screen.packageName == GOOGLE_DOCS)) {
+            if (node?.multiline == true || screen.docsEditor != null) return manual("Do not replace the document. Call get_screen then insert_text at its focused cursor.")
+            return confirm()
         }
         if (action.kind == "swipe" && !allowsSwipe(screen)) {
             return manual("Use semantic scrolling or have the user swipe here.")
@@ -146,6 +166,7 @@ object ActionPolicy {
         if (action.kind.startsWith("zoom_")) appendLine(if (action.kind == "zoom_in") "বড় করুন" else "ছোট করুন")
         if (includeText) {
             if (action.kind == "type_text") appendLine("লেখা: “${action.text.orEmpty()}”")
+            if (action.kind == "insert_text") appendLine("কার্সরের জায়গায় এই লেখা যোগ করব:\n“${action.text.orEmpty()}”")
             if (action.kind == "open_url") appendLine("লিংক: ${action.url.orEmpty()}")
         }
         append(action.description)
@@ -157,8 +178,6 @@ object ActionPolicy {
 }
 
 object VoiceCommands {
-    fun confirmationPrompt(summary: String) = VoiceApproval.prompt(summary)
-
     private fun normalize(text: String) = text.lowercase().trim().trim('.', '!', '?', '।', ' ', '၊')
     private fun words(text: String) = normalize(text).split(Regex("[\\s,]+")).filter { it.isNotBlank() }
     // Only clear answers count. Negations stay in the no set so "ঠিক নয়" is
