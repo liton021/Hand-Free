@@ -6,8 +6,16 @@ This connects Hand Free directly to the user's Google account. It is independent
 
 1. In [Google Cloud](https://console.cloud.google.com/), choose the project that owns the Android client. Enable **Google Drive API**, **Google Sheets API**, **Google Docs API**, and, if needed, **Gmail API**.
 2. Configure Google Auth Platform branding/consent, audience and required app/privacy information. If testing, add the Google account as a test user. Gmail scopes may require additional verification for broader distribution.
-3. Create an **Android OAuth client** with package **`com.handfree.app`** and the **SHA-1 of the APK that will actually be installed**. Get the signing certificate from the exact Actions build's `Prepare installable APK` log (`apksigner verify --verbose --print-certs`). Do not use the SHA-256 file checksum as the signing SHA-1.
-4. A CI debug APK can have a new certificate on another run. Do not register an arbitrary old build's certificate and expect every newer build to work. Stable production signing is still an owner decision; no production signing keys are configured.
+3. Create an **Android OAuth client** with package **`com.handfree.app`** and the **SHA-1 of the signing certificate for the installed build**. Get the fingerprint from `BUILD.txt` in the exact run's `hand-free-release-ci` artifact. The workflow checks every APK with `apksigner verify --verbose --print-certs`. The SHA-256 in `SHA256SUMS.txt` identifies file bytes.
+4. The optimized `release-ci` builds use the temporary CI debug certificate. All variants in a single run share one signer, which can change on a subsequent run. Register the exact build in use for a test. Production signing still requires an owner-controlled identity.
+
+## Writing in Google Docs
+
+**Current cursor:** while editing a document, place the cursor in the body without highlighting text. Say “কার্সর যেখানে আছে সেখানে দুই লাইনে লেখো: প্রথম লাইন … দ্বিতীয় লাইন …”. Inspect the text on the phone and approve. This uses Android Accessibility; no Workspace permission is needed for the on-screen editor. Android 13+ supports a focused multiline input connection, including Google Docs editors without an ordinary text node. Apps can refuse cursor access or return incomplete readback. An unavailable cursor or an unverified result should be inspected manually. On older Android versions a populated Docs body is never reconstructed using whole-field replacement.
+
+**New document or append by name:** connect Google before starting the direct Google Live session. Approve `create_doc` with the title, then `append_doc` with the resulting ID and up to 3,000 characters per write. For an existing app-accessible document, use `recent` or `find` and confirm the intended file. The first document tab is the default. The app checks the title, ID and revision before writing, supplies `requiredRevisionId`, then reads the text back. A changed or inaccessible document can stop the write. An unresolved write blocks repeats. This API inserts at the end, independently of the visible mobile cursor.
+
+For an acceptance check use a disposable file with a known sentence. Add two Bengali lines at the cursor, verify the text on both sides, decline another write, then check the remote file after sync. Test API append separately with a different sentence. Neither editor nor API evidence should be inferred from the other.
 
 No secrets need to be pasted into this repository or this conversation. Android client registration is on Google's side. With the Android identity registered, this client-only flow does not request server-side offline access.
 
