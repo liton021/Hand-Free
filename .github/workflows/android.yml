@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
@@ -33,11 +33,17 @@ jobs:
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
       - name: Verify and package the offline wake model
         run: bash .github/scripts/prepare-wake.sh
-      - name: Test both SDK variants and build ABI-specific debug and optimized release APKs
+      - name: Test and lint both SDK variants and build debug and instrumentation APKs
         run: >-
           ./gradlew :app:testLegacyDebugUnitTest :app:testModernDebugUnitTest
           :app:lintLegacyDebug :app:lintModernDebug :app:assembleDebug :app:assembleAndroidTest
-          :app:assembleRelease -PciPreviewSigning=true --no-daemon --stacktrace --max-workers=2
+          --no-daemon --stacktrace --max-workers=2
+      # Keep R8 and the other variant's ABI packager out of the same heap at the same time.
+      - name: Optimize and package release APKs with one Gradle worker
+        run: >-
+          ./gradlew :app:assembleRelease -PciPreviewSigning=true
+          '-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8'
+          --no-daemon --stacktrace --max-workers=1
       - name: Verify signatures, SDK floors, native libraries and checksums
         run: bash .github/scripts/collect-apks.sh
       - name: Upload individually named optimized APKs (temporary CI signing)

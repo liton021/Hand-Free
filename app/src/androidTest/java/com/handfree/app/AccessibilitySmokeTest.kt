@@ -612,13 +612,8 @@ class AccessibilitySmokeTest {
                 peer.speech("START"); peer.transcript("wait"); peer.speech("END")
                 peer.call("waiting", "perform_action", """{"kind":"wait","wait_ms":5000,"description":"waiting"}""")
                 SessionStore.state.first { it.phase == SessionPhase.Acting }
-                val pcm = ByteArray(1280)
-                repeat(640) { i ->
-                    val sample = if ((i / 40) % 2 == 0) 6000 else -6000
-                    pcm[2*i] = sample.toByte(); pcm[2*i+1] = (sample shr 8).toByte()
-                }
                 val at = SystemClock.elapsedRealtime()
-                repeat(3) { peer.input(pcm) }
+                peer.injectOnset()
                 SessionStore.state.first { it.phase == SessionPhase.Listening }
                 assertTrue("Local hint took too long", SystemClock.elapsedRealtime() - at < 2000)
                 assertTrue(peer.result("waiting").contains("Cancelled locally"))
@@ -696,6 +691,8 @@ class AccessibilitySmokeTest {
                     peer.speech("START"); peer.transcript("স্ক্রিন দেখো $i"); peer.speech("END")
                     peer.call("observe$i", "get_screen")
                     assertTrue(peer.result("observe$i").contains("Precision canvas"))
+                    peer.call("work$i", "perform_action", """{"kind":"wait","wait_ms":200,"description":"wait $i"}""")
+                    assertTrue(peer.result("work$i").startsWith("accepted=true"))
                     peer.receive("""{"usageMetadata":{"totalTokenCount":64000}}""")
                     peer.receive("""{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}""")
                     peer.call("more$i", "get_screen")
@@ -714,10 +711,43 @@ class AccessibilitySmokeTest {
                 assertFalse(peer.closed.isCompleted)
                 assertTrue(original.sameWindowAs(capture()))
                 assertFalse(SessionStore.state.value.events.any { it.type == "connection" })
-                android.util.Log.i("HandFree", "Live fixture: 12 commands, 6 listen taps, 24 observations, ${peer.connections} connection, ${peer.setups} setup")
+                android.util.Log.i("HandFree", "Live fixture: 12 commands, 12 waits, 6 listen taps, 24 get_screen calls, ${peer.connections} connection, ${peer.setups} setup")
             }
         } finally { job.cancelAndJoin() }
         Unit
+    }
+
+    @Test fun transcriptOnlyRelayRequiresNewSpeechAfterListen() = runBlocking {
+        val peer = SimulatedLive(instrumentation.context.assets)
+        peer.allowWake.complete(Unit)
+        val job = launch(Dispatchers.Main) {
+            GeminiLiveSession(context, AppSettings(liveKey = "fixture-key", voiceOnly = true),
+                AccessibilityDevice(), SessionStore::finish, peer::connect, peer::read).run()
+        }
+        try {
+            withTimeout(15_000) {
+                peer.setup.await(); peer.receive("""{"setupComplete":{}}"""); peer.audio.await()
+                peer.transcript("প্রথম নির্দেশ")
+                peer.call("original", "get_screen")
+                assertTrue(peer.result("original").contains("does not permit"))
+                peer.receive("""{"serverContent":{"waitingForInput":true}}""")
+                SessionStore.state.first { it.phase == SessionPhase.Listening && it.events.any { e -> e.text == "প্রথম নির্দেশ" } }
+                listenOnOpenConnection()
+                peer.transcript("delayed words")
+                peer.call("late", "get_screen")
+                assertTrue(peer.result("late").contains("Cancelled"))
+                val before = peer.audioFrames.value
+                peer.audioFrames.first { it > before }
+                peer.injectOnset()
+                peer.audioFrames.first { it >= before + 6 }
+                peer.call("noise", "get_screen")
+                assertTrue(peer.result("noise").contains("Cancelled"))
+                peer.transcript("পরের নির্দেশ")
+                peer.call("fresh", "get_screen")
+                assertTrue(peer.result("fresh").contains("does not permit"))
+                assertEquals(1, peer.connections)
+            }
+        } finally { job.cancelAndJoin() }
     }
 
     @Test fun listenCancelsBlockingWorkAndPrivateApprovalWithoutReconnecting() = runBlocking {

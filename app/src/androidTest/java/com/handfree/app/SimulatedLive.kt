@@ -47,7 +47,14 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
         return extra?.size?.coerceAtMost(buffer.size) ?: buffer.size
     }
 
-    fun input(bytes: ByteArray) { injected.trySend(bytes.copyOf()).getOrThrow() }
+    fun injectOnset() {
+        val pcm = ByteArray(1280)
+        repeat(640) { i ->
+            val sample = if ((i / 40) % 2 == 0) 6000 else -6000
+            pcm[2*i] = sample.toByte(); pcm[2*i+1] = (sample shr 8).toByte()
+        }
+        repeat(3) { injected.trySend(pcm).getOrThrow() }
+    }
 
     suspend fun connect(url: String, key: String): LiveConnection {
         check(url.startsWith("wss://generativelanguage.googleapis.com/") && key == "fixture-key")
