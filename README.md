@@ -6,6 +6,8 @@ Hand Free বাংলা বা Banglish নির্দেশ শুনে And
 
 ## কোন APK লাগবে
 
+**Android 13+ এর ৬৪-বিট ARM ফোন:** [সরাসরি পরীক্ষিত APK ডাউনলোড](https://github.com/liton021/Hand-Free/releases/download/v0.5.0-test-2611f76/hand-free-0.5.0-android13plus-phone-arm64-v8a-release-ci.apk)। এটি `2611f76` commit-এর test build, সম্পূর্ণ গৃহীত final release নয়। HTTPS লিংক দিয়ে ডাউনলোড ও SHA-256 মিলিয়ে যাচাই করা হয়েছে। [পরীক্ষা ও সীমা](https://github.com/liton021/Hand-Free/releases/tag/v0.5.0-test-2611f76)।
+
 ফোনের **Settings → About phone → Android version** দেখুন। ফোনের প্রসেসর ও Android-এর সংস্করণ আলাদা বিষয়। একই ফোনের জন্য একটিই APK ইনস্টল করবেন।
 
 | Android | ৬৪-বিট ARM ফোন | ৩২-বিট ARM ফোন | Intel/AMD emulator |
