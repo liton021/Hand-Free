@@ -29,6 +29,16 @@ class DocumentInputTest {
         assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(insert, screen.copy(nodes = listOf(body, body.copy(id = 2)))).risk)
     }
 
+    @Test fun singleLineMessagesRemainPossibleWithoutPermittingDocumentInsertionOrSubmission() {
+        val chat = screen.copy(packageName = "com.whatsapp")
+        val draft = insert.copy(kind = "type_text", text = "কাল দেখা হবে")
+        assertNull(draft.validationError())
+        assertEquals(ActionRisk.Confirm, ActionPolicy.assess(draft, chat).risk)
+        assertNotNull(draft.copy(text = "hello\n").validationError())
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(insert, chat).risk)
+        assertEquals(ActionRisk.UserOnly, ActionPolicy.assess(draft.copy(kind = "press_enter", text = null), chat).risk)
+    }
+
     @Test fun customEditorOnlyForGoogleDocsAndApprovalExpiresWhenCursorMoves() = runTest {
         val cursor = insert.copy(nodeId = null)
         val docs = ScreenSnapshot(ActionPolicy.GOOGLE_DOCS, emptyList(), docsEditor = EditorStamp(13, 2))

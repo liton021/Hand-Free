@@ -10,17 +10,30 @@ if (( api >= 33 )); then variant=modern; fi
 base="dist/$variant-$abi"
 mkdir -p screenshots
 echo "API $api ($abi) running $variant"
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+if (( api >= 33 )); then adb shell am wait-for-broadcast-idle; fi
 adb install -r -t "$base-release.apk"
-adb shell am start -W -n com.handfree.app/.MainActivity | tee screenshots/release-start.txt
-grep -q 'Status: ok' screenshots/release-start.txt
-adb shell uiautomator dump /sdcard/release-window.xml
-adb pull /sdcard/release-window.xml screenshots/release-window.xml
+check_release() {
+    adb shell am start -W -n com.handfree.app/.MainActivity | tee screenshots/release-start.txt
+    grep -q 'Status: ok' screenshots/release-start.txt
+    adb shell rm -f /sdcard/release-window.xml
+    adb shell uiautomator dump /sdcard/release-window.xml
+    adb pull /sdcard/release-window.xml screenshots/release-window.xml
+}
+check_release
+# Only recover the emulator launcher's own boot ANR. An app failure must fail the job.
+if grep -Fq "Pixel Launcher isn't responding" screenshots/release-window.xml && grep -Fq 'resource-id="android:id/aerr_close"' screenshots/release-window.xml; then
+    mv screenshots/release-window.xml screenshots/launcher-anr.xml
+    adb shell am force-stop com.google.android.apps.nexuslauncher
+    check_release
+fi
+grep -Fq 'package="com.handfree.app"' screenshots/release-window.xml
 grep -q 'কথা শুরু করুন' screenshots/release-window.xml
 adb shell am force-stop com.handfree.app
 adb uninstall com.handfree.app
 adb install -r -t "$base-debug.apk"
 adb install -r -t "dist/$variant-test.apk"
-if (( api >= 33 )); then adb shell am wait-for-broadcast-idle; fi
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell input keyevent KEYCODE_HOME

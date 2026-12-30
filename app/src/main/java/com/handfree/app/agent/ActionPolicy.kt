@@ -87,7 +87,8 @@ object ActionPolicy {
             return confirm()
         }
         if (action.kind == "type_text" && (node?.multiline == true || screen.packageName == GOOGLE_DOCS)) {
-            if (node?.multiline == true || screen.docsEditor != null) return manual("Do not replace the document. Call get_screen then insert_text at its focused cursor.")
+            if (screen.docsEditor != null || (node?.multiline == true && !communication && !screen.isBrowserScreen() && screen.packageName != "com.google.android.gm"))
+                return manual("Do not replace the document. Call get_screen then insert_text at its focused cursor.")
             return confirm()
         }
         if (action.kind == "swipe" && !allowsSwipe(screen)) {

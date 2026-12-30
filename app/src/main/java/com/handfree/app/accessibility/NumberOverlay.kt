@@ -21,6 +21,11 @@ class NumberOverlay(private val service: AccessibilityService) {
     private var controls: NumberedControls? = null
     private var gridMap: TargetGrid? = null
     private var gridDrawn = false
+    private var shownUptime = 0L
+
+    // Android can deliver an event from the previous window after the layer is attached.
+    // AccessibilityEvent.eventTime is uptime, whereas the 15-second lifetime uses elapsed time.
+    fun affectedBy(eventTime: Long) = layer != null && (eventTime <= 0 || eventTime >= shownUptime)
 
     fun grid(map: TargetGrid): Boolean {
         clear()
@@ -53,9 +58,11 @@ class NumberOverlay(private val service: AccessibilityService) {
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT)
-        if (runCatching { manager.addView(view, params) }.isFailure) return false
+        shownUptime = SystemClock.uptimeMillis()
         layer = view
+        if (runCatching { manager.addView(view, params) }.isFailure) { clear(); return false }
         gridMap = map
+        view.postInvalidateOnAnimation()
         view.postDelayed({ if (layer === view) clear() }, NumberedControls.LIFETIME)
         return true
     }
@@ -113,9 +120,11 @@ class NumberOverlay(private val service: AccessibilityService) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START }
-        if (runCatching { manager.addView(view, params) }.isFailure) return null
+        shownUptime = SystemClock.uptimeMillis()
         controls = map
         layer = view
+        if (runCatching { manager.addView(view, params) }.isFailure) { clear(); return null }
+        view.postInvalidateOnAnimation()
         view.postDelayed({ if (layer === view) clear() }, NumberedControls.LIFETIME)
         return map.describe()
     }

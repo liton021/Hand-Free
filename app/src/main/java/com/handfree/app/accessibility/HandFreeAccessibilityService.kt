@@ -125,8 +125,15 @@ class HandFreeAccessibilityService : AccessibilityService() {
                         recordDemonstrationScreen()
                     }
                 }
-                if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) numbers.clear()
+                if (numbers.affectedBy(event.eventTime) && (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)) {
+                    // IME and overlay window notifications need not change the target. Recheck the
+                    // full foreground observation; an actual scroll in that window always expires it.
+                    val now = runCatching { capture() }.getOrNull()
+                    if (now == null || (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.windowId == now.windowId)) {
+                        numbers.clear()
+                    } else numbers.hideIfChanged(now)
+                }
             }
         } catch (_: Exception) {
             // An event callback must never crash the service. The agent
