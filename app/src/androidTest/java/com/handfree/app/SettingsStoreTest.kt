@@ -33,6 +33,7 @@ class SettingsStoreTest {
         val original = store.load()
         val settings = AppSettings(
             liveKey = "fake-live-secret", liveSpeakReplies = false, liveVoice = "Puck",
+            liveWakeWord = true, keepLiveAfterWake = true,
             liveRoutes = listOf(com.handfree.app.agent.LiveRoute("https://test.invalid", "fake-alternate", tested = true, authorized = true)),
         )
         try {

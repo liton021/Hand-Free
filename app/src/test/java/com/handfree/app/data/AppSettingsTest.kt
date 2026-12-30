@@ -10,6 +10,7 @@ class AppSettingsTest {
     @Test fun liveVoiceIsAudibleByDefault() {
         val defaults = AppSettings()
         assertTrue(defaults.liveSpeakReplies)
+        assertFalse(defaults.liveWakeWord || defaults.keepLiveAfterWake)
         assertFalse(defaults.configured)
         assertEquals("gemini-4-live", defaults.liveModel)
         assertEquals("Kore", defaults.liveVoice)
@@ -48,6 +49,8 @@ class AppSettingsTest {
         assertFalse(original.copy(allowMedia = true).sameSharingAs(original))
         assertFalse(original.copy(voiceOnly = true).sameSharingAs(original))
         assertFalse(original.copy(liveScreenFrames = false).sameSharingAs(original))
+        val wake = original.copy(liveWakeWord = true)
+        assertFalse(wake.copy(keepLiveAfterWake = true).sameSharingAs(wake))
         assertFalse(original.copy(liveKey = "fixture-second").sameSharingAs(original))
     }
 }

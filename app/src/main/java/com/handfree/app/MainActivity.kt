@@ -95,7 +95,11 @@ class MainActivity : ComponentActivity() {
                     text = { Text(buildString {
                         if (settings.voiceOnly) append("স্ক্রিন পড়া ও নিয়ন্ত্রণ বন্ধ।\n\n") else append("সক্রিয় সেশনে আপনার নির্দেশে Accessibility দিয়ে অন্য অ্যাপের দৃশ্যমান লেখা ও বাটন পড়া, ট্যাপ ও স্ক্রল করা যাবে। অনুমতি দিলে ডকুমেন্টের কার্সরে লেখা যোগ হবে।\n\n")
                         if (settings.liveSpeakReplies) append("Gemini-এর উত্তর মিডিয়া ভলিউমে শোনা যাবে।\n\n")
-                        if (settings.liveWakeWord) append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ভুল ডাকেও Live চালু হতে পারে।\n\n")
+                        if (settings.liveWakeWord) {
+                            append("অপেক্ষার সময় মাইক শুধু ফোনে ‘Hey Jarvis’ শনাক্ত করবে। ভুল ডাকেও Live চালু হতে পারে। ")
+                            append(if (settings.keepLiveAfterWake) "ডাকের পর বিরতি বা স্টপ পর্যন্ত Live-এ তথ্য পাঠানো চলবে।\n\n"
+                                else "কথা ও কাজ শেষ হলে ৩০ সেকেন্ড পর আবার ডাক শুনবে।\n\n")
+                        }
                         append("মাইকের অডিও যাবে নির্বাচিত সেবায়। অনুমোদিত বিকল্পে সংযোগ বদলাতে পারে। ")
                         append(settings.routes().joinToString { it.host })
                         if (settings.allowLibrary || settings.allowMedia) append("। সরাসরি Google Live-এ অনুমোদিত স্মৃতি বা ফাইলের তথ্য ব্যবহার হতে পারে।")

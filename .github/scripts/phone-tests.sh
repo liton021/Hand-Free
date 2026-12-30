@@ -42,7 +42,7 @@ test_status=0
 args=()
 if (( api < 30 )); then
     # No takeScreenshot or ACTION_IME_ENTER before Android 11, no MediaStore.Downloads before 10.
-    args=(-e class 'com.handfree.app.AppSmokeTest,com.handfree.app.SettingsStoreTest,com.handfree.app.WakeDetectorTest,com.handfree.app.AccessibilitySmokeTest#confirmedMultilineInsertionPreservesExistingText,com.handfree.app.AccessibilitySmokeTest#directPcmReachesAndroidAndQuietModeStaysSilent')
+    args=(-e class 'com.handfree.app.AppSmokeTest,com.handfree.app.SettingsStoreTest,com.handfree.app.WakeDetectorTest,com.handfree.app.AccessibilitySmokeTest#confirmedMultilineInsertionPreservesExistingText,com.handfree.app.AccessibilitySmokeTest#directPcmReachesAndroidAndQuietModeStaysSilent,com.handfree.app.AccessibilitySmokeTest#twelveCommandsAndRepeatedListenShareOneLiveSocket,com.handfree.app.AccessibilitySmokeTest#networkLossResumesOnceThenPauseRequiresCleanSetup')
 fi
 adb shell am instrument -w "${args[@]}" com.handfree.app.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt || test_status=$?
 if ! grep -Eq '^OK \([1-9][0-9]* tests?\)' instrumentation.txt; then

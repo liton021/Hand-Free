@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -58,6 +60,12 @@ class AppSmokeTest {
         compose.onNodeWithTag("live-quiet").performClick().assertIsSelected()
         compose.onNodeWithTag("live-spoken").performClick().assertIsSelected()
         compose.onNodeWithTag("live-model").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("live-keep-after-wake").assertDoesNotExist()
+        compose.onNodeWithTag("live-wake").performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithTag("live-keep-after-wake").performScrollTo().assertIsOff().performClick().assertIsOn()
+        screenshot("live-wake-duration")
+        compose.onNodeWithTag("live-wake").performScrollTo().performClick()
+        compose.onNodeWithTag("live-keep-after-wake").assertDoesNotExist()
         compose.onNodeWithTag("live-options").performScrollTo().performClick()
         compose.onNodeWithTag("live-voice").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Kore").assertIsDisplayed()

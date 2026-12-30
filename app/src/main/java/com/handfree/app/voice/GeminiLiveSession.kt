@@ -33,6 +33,7 @@ import com.handfree.app.agent.LiveFrameBudget
 import com.handfree.app.agent.LiveFunctionCall
 import com.handfree.app.agent.LiveMemory
 import com.handfree.app.agent.LiveProtocol
+import com.handfree.app.agent.LiveRetryBudget
 import com.handfree.app.agent.LiveRotationPolicy
 import com.handfree.app.agent.LiveServerMessage
 import com.handfree.app.agent.LiveToolResult
@@ -80,8 +81,8 @@ import kotlinx.serialization.json.intOrNull
 
 /**
  * Android-side Gemini Live session: continuous microphone PCM, streaming 24 kHz audio playback,
- * change-gated screen frames, manual tool execution, and immediate session rotation with a compact
- * handoff brief.
+ * change-gated screen frames and one socket across successive voice commands. Each command gets
+ * a new action ticket even when sharing the same server context.
  */
 class GeminiLiveSession internal constructor(
     private val context: Context,
@@ -114,6 +115,7 @@ class GeminiLiveSession internal constructor(
     private var spokenOnce = false
     private var blockedScroll: Pair<String, ScreenSnapshot>? = null
     private var needsNewSpeech = false
+    private var heardAfterInterrupt = false
     private var usesVoiceEvents = false
     private val firstSteps = mutableListOf<Long>()
     private val stopTimes = mutableListOf<Long>()
@@ -153,6 +155,8 @@ class GeminiLiveSession internal constructor(
     private var grid: TargetGrid? = null
     private var gridPixels: String? = null
     private var requestedRestart = false
+    private var sendFailed = false
+    private var readyAt: Long? = null
     private var lastSpeechEnd: Long? = null
     private var firstActionPending = false
     private var speechActive = false
@@ -173,12 +177,8 @@ class GeminiLiveSession internal constructor(
     @Volatile private var recording = false
     @Volatile private var confirmingLocally = false
     @Volatile private var resumptionHandle: String? = null
-    @Volatile private var lastUsageTotal = 0
-    @Volatile private var forceFresh = false
-    @Volatile private var reconnectAfterTurn = false
-    @Volatile private var reconnectUseHandle = true
     @Volatile private var modelTurnActive = false
-    @Volatile private var activeCallId: String? = null
+    private var activeCall: LiveFunctionCall? = null
     @Volatile private var suppressOutput = false
     @Volatile private var announced = false
     private var lastToolScreen: Observation? = null
@@ -193,14 +193,11 @@ class GeminiLiveSession internal constructor(
     }
 
     private data class Outcome(
-        val setupReceived: Boolean = false,
         val closeCode: Int? = null,
         val closeReason: String = "",
-        val failure: Throwable? = null,
         val statusCode: Int? = null,
         val retrySeconds: Long? = null,
         val rotate: Boolean = false,
-        val useHandleOnRotate: Boolean = true,
         val error: ProviderException? = null,
     )
 
@@ -218,7 +215,7 @@ class GeminiLiveSession internal constructor(
             val playbackJob = scope.launch(Dispatchers.IO) { playbackLoop() }
             val inputJob = scope.launch(Dispatchers.IO) { inputLoop() }
             val screenJob = scope.launch { screenLoop() }
-            val standbyJob = if (settings.liveWakeWord) scope.launch { idleLoop() } else null
+            val standbyJob = if (settings.liveWakeWord && !settings.keepLiveAfterWake) scope.launch { idleLoop() } else null
             try {
                 connectionLoop()
             } finally {
@@ -261,9 +258,7 @@ class GeminiLiveSession internal constructor(
         if (privateTurn || paused.value || standby.value || !currentSession() ||
             !router.next(SystemClock.elapsedRealtime(), retry ?: 60)) return false
         val destination = route
-        forceFresh = true
         resumptionHandle = null
-        lastUsageTotal = 0
         wakeAt = null
         micEpoch++
         control.invalidate()
@@ -272,57 +267,40 @@ class GeminiLiveSession internal constructor(
         playbackPath = null
         if (omitHandoff) memory.discardTask()
         SessionStore.phase(SessionPhase.Connecting)
-        SessionStore.event("notice", "সংযোগ বদলেছে: ${destination.host} · ${destination.model}। শুনছি দেখলে আবার নির্দেশ দিন।")
+        SessionStore.event("connection", "সংযোগ বদলেছে: ${destination.host} · ${destination.model}। শুনছি দেখলে আবার নির্দেশ দিন।")
         return true
     }
 
     private suspend fun connectionLoop() {
-        var retries = 0
+        val retries = LiveRetryBudget()
         while (currentCoroutineContext().isActive && currentSession()) {
             if (paused.value || standby.value) {
+                retries.reset()
                 SessionStore.phase(if (paused.value) SessionPhase.Paused else SessionPhase.Standby)
                 combine(paused, standby) { p, s -> !p && !s }.first { it }
-                if (!currentCoroutineContext().isActive) return
+                if (!currentCoroutineContext().isActive || !currentSession()) return
             }
+            requestedRestart = false
+            sendFailed = false
+            readyAt = null
             SessionStore.phase(SessionPhase.Connecting)
             lastConnectionAt = SystemClock.elapsedRealtime()
             val connection = try {
                 withTimeoutOrNull(route.timeoutSeconds * 1_000L) {
                     connect?.invoke(route.url, route.key) ?: transport.openProfile(route)
-                }
-                    ?: throw LiveConnectException(null)
+                } ?: throw LiveConnectException(null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val failure = error as? LiveConnectException
-                if (failure?.status in listOf(400, 401, 403, 404, 429) || retries >= 1 || failure?.retrySeconds != null) {
-                    if (switchRoute(failure?.retrySeconds)) { retries = 0; continue }
-                    if (failure?.retrySeconds != null) throw ProviderException("Live সেবা ব্যস্ত। ${failure.retrySeconds} সেকেন্ড পরে চেষ্টা করুন।")
-                }
-                when (failure?.status) {
-                    400, 401, 403, 404 -> throw ProviderException("Gemini Live সংযোগ প্রত্যাখ্যাত। Google API key ও অনুমতি পরীক্ষা করুন।")
-                    429 -> throw ProviderException("Gemini Live-এর ব্যবহারের সীমা শেষ। পরে আবার চেষ্টা করুন।")
-                }
-                retries++
-                if (retries > LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
-                    throw ProviderException("Gemini Live সেশনে সংযোগ করা যায়নি। ইন্টারনেট ও API কী দেখুন।")
-                }
-                delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
+                recover(Outcome(statusCode = failure?.status, retrySeconds = failure?.retrySeconds), retries, usedHandle = false)
                 continue
             }
-            if (paused.value || standby.value || !currentSession()) {
+            if (paused.value || standby.value || requestedRestart || !currentSession()) {
                 runCatching { connection.close(1000, "paused") }
                 continue
             }
-            val useResume = !forceFresh &&
-                !LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens) &&
-                !resumptionHandle.isNullOrBlank()
-            if (!useResume) {
-                // Start a fresh server context; memory keeps the compact task handoff brief.
-                forceFresh = false
-                resumptionHandle = null
-                lastUsageTotal = 0
-            }
+            val useResume = !resumptionHandle.isNullOrBlank()
             val setup = LiveProtocol.setup(
                 model = route.model,
                 systemPrompt = liveSystemPrompt(includeHandoff = !useResume && !omitHandoff),
@@ -341,44 +319,36 @@ class GeminiLiveSession internal constructor(
             usesVoiceEvents = false
             turnHasAudio = false
             playbackWarning = false
-            needsNewSpeech = false
+            needsNewSpeech = announced
+            heardAfterInterrupt = false
             SessionStore.allowScreen(screensEnabled && !directTask)
             omitHandoff = false
-            requestedRestart = false
             speechActive = false
             cancelOnly = false
             setupReady = false
             canSendRealtime = false
-            reconnectAfterTurn = false
-            reconnectUseHandle = true
             modelTurnActive = false
             suppressOutput = false
-            if (!connection.send(setup)) {
-                if (activeConnection === connection) activeConnection = null
-                connection.cancel()
-                if (useResume) {
-                    forceFresh = true
-                    resumptionHandle = null
-                    lastUsageTotal = 0
-                }
-                retries++
-                if (retries > 1 && switchRoute()) { retries = 0; continue }
-                if (retries > LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
-                    throw ProviderException("Gemini Live সেশনে সংযোগ করা যায়নি। ইন্টারনেট ও API কী দেখুন।")
-                }
-                delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
-                continue
-            }
-            val startedAt = SystemClock.elapsedRealtime()
             val outcome = try {
-                pumpConnection(connection)
+                if (connection.send(setup)) pumpConnection(connection) else {
+                    connection.cancel()
+                    Outcome()
+                }
             } finally {
                 setupReady = false
                 canSendRealtime = false
+                if (currentSession() && !paused.value && !standby.value && currentCoroutineContext().isActive) {
+                    SessionStore.phase(SessionPhase.Connecting)
+                }
+                // Fence the old socket before suspending for a cancelled tool's cleanup.
+                if (activeCall != null || speechActive) resumptionHandle = null
+                control.invalidate()
+                if (activeConnection === connection) activeConnection = null
+                wakeAt = null
+                micEpoch++
                 withContext(NonCancellable) { activeToolJob?.cancelAndJoin() }
                 activeToolJob = null
-                activeCallId = null
-                control.invalidate()
+                activeCall = null
                 playbackPath = null
                 mediaInspected = false
                 spokenOnce = false
@@ -387,94 +357,58 @@ class GeminiLiveSession internal constructor(
                 lastFrame = null
                 lastFrameContent = null
                 suppressOutput = false
-                if (activeConnection === connection) activeConnection = null
                 runCatching { connection.close(1000, "closing") }
                 interruptPlayback()
                 SessionStore.cancelApproval()
             }
-            if (requestedRestart) {
-                forceFresh = true
-                retries = 0
-                continue
-            }
-            if (outcome.error != null) {
-                if (useResume && !outcome.setupReceived && retries == 0) {
-                    forceFresh = true
-                    resumptionHandle = null
-                    retries++
-                    continue
-                }
-                if (switchRoute()) { retries = 0; continue }
-                throw outcome.error
-            }
-            if (outcome.rotate) {
-                retries = 0
-                forceFresh = !outcome.useHandleOnRotate || resumptionHandle.isNullOrBlank() ||
-                    LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens)
-                if (forceFresh) {
-                    resumptionHandle = null
-                    lastUsageTotal = 0
-                }
-                delay(80)
-                continue
-            }
-            if (paused.value) {
-                retries = 0
-                forceFresh = true
-                resumptionHandle = null
-                lastUsageTotal = 0
-                continue
-            }
-            if (outcome.setupReceived && SystemClock.elapsedRealtime() - startedAt > 10_000L) retries = 0
-            retries++
-            if (outcome.failure != null || outcome.statusCode != null) {
-                if (outcome.statusCode in listOf(400, 401, 403, 404, 429) || retries > 1 || outcome.retrySeconds != null) {
-                    if (switchRoute(outcome.retrySeconds)) { retries = 0; continue }
-                    if (outcome.statusCode == 429 || outcome.retrySeconds != null) throw ProviderException("সেবার সীমা শেষ। পরে চেষ্টা করুন।")
-                }
-                if (outcome.statusCode == 401 || outcome.statusCode == 403 || outcome.statusCode == 404) {
-                    throw ProviderException("Gemini Live API key, model বা অনুমতি সঠিক নয়।")
-                }
-                if (retries > LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
-                    throw ProviderException("Gemini Live সেশনে সংযোগ করা যায়নি। ইন্টারনেট দেখুন।")
-                }
-                if (useResume) {
-                    forceFresh = true
-                    resumptionHandle = null
-                    lastUsageTotal = 0
-                }
-                delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
-                continue
-            }
-            val disposition = LiveRotationPolicy.classifyClose(outcome.closeCode ?: 1000, outcome.closeReason)
-            if ((retries > 1 || (disposition == LiveCloseDisposition.Fatal && !useResume)) && switchRoute()) {
-                retries = 0
-                continue
-            }
-            if (disposition == LiveCloseDisposition.Fatal) {
-                if (useResume && retries <= LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
-                    // An expired resumption handle can look like a protocol close; retry fresh with the brief.
-                    forceFresh = true
-                    resumptionHandle = null
-                    lastUsageTotal = 0
-                    delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
-                    continue
-                }
-                throw ProviderException("Gemini Live সংযোগ বন্ধ হয়েছে (${outcome.closeCode ?: 1000})। Model, কণ্ঠ ও API কী দেখুন।")
-            }
-            if (retries > LiveRotationPolicy.MAX_CONSECUTIVE_RETRIES) {
-                throw ProviderException("Gemini Live সেশন বারবার বন্ধ হচ্ছে। ইন্টারনেট ও API দেখুন।")
-            }
-            forceFresh = disposition == LiveCloseDisposition.ReconnectFresh ||
-                LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens) ||
-                resumptionHandle.isNullOrBlank()
-            if (forceFresh) {
-                resumptionHandle = null
-                lastUsageTotal = 0
-            }
-            delay(LiveRotationPolicy.retryDelayMillis(retries - 1))
+            recover(outcome, retries, useResume)
         }
     }
+
+    /** Only a transport loss, failed setup or a server drain reaches the retry budget. */
+    private suspend fun recover(outcome: Outcome, retries: LiveRetryBudget, usedHandle: Boolean) {
+        if (requestedRestart || paused.value || standby.value || !currentSession()) {
+            retries.reset()
+            return
+        }
+        val readyMillis = readyAt?.let { SystemClock.elapsedRealtime() - it } ?: 0L
+        val disposition = outcome.closeCode?.let { LiveRotationPolicy.classifyClose(it, outcome.closeReason) }
+        val resumeFailed = usedHandle && readyAt == null && outcome.retrySeconds == null &&
+            outcome.statusCode !in listOf(401, 403, 404, 429)
+        if (resumeFailed || disposition == LiveCloseDisposition.ReconnectFresh) resumptionHandle = null
+        val terminal = when {
+            outcome.retrySeconds != null -> ProviderException("Live সেবা ব্যস্ত। ${outcome.retrySeconds} সেকেন্ড পরে চেষ্টা করুন।")
+            outcome.statusCode == 429 -> ProviderException("Gemini Live-এর ব্যবহারের সীমা শেষ। পরে আবার চেষ্টা করুন।")
+            outcome.statusCode in listOf(400, 401, 403, 404) -> ProviderException("Gemini Live API key, মডেল ও অনুমতি দেখুন।")
+            disposition == LiveCloseDisposition.Fatal -> ProviderException("Gemini Live সংযোগ বন্ধ হয়েছে (${outcome.closeCode})। মডেল, কণ্ঠ ও API কী দেখুন।")
+            (outcome.statusCode ?: 0) in 500..599 -> null
+            else -> outcome.error
+        }
+        val wait = retries.nextDelay(readyMillis, outcome.rotate)
+            ?: throw ProviderException("Live সংযোগ বারবার বন্ধ হচ্ছে। চেষ্টা থামিয়েছি। ইন্টারনেট ও সেবা পরীক্ষা করুন।")
+        val reason = when {
+            sendFailed -> "অডিও বা কাজের ফল পাঠানো যায়নি।"
+            resumeFailed -> "আগের সেশন ফেরানো যায়নি।"
+            outcome.rotate -> "Live সেবা সংযোগের সময়সীমা জানিয়েছে।"
+            disposition == LiveCloseDisposition.ReconnectFresh -> "ব্যবহার না হওয়ায় সেবা সংযোগ বন্ধ করেছে।"
+            outcome.closeCode != null -> "Live সংযোগ বন্ধ হয়েছে (${outcome.closeCode})।"
+            else -> "Live সেবার সঙ্গে যোগাযোগ বিচ্ছিন্ন হয়েছে।"
+        }
+        if (!resumeFailed && !outcome.rotate && (terminal != null || retries.attempts > 1)) {
+            if (switchRoute(outcome.retrySeconds)) {
+                // Quota and authorization errors never retry the same destination.
+                withTimeoutOrNull(wait) { paused.first { it } }
+                return
+            }
+            if (terminal != null) throw terminal
+        }
+        val next = if (wait == 0L) "সংযোগ নবায়ন করছি।" else "${wait / 1000} সেকেন্ড পর আবার চেষ্টা করব (${retries.attempts}/3)।"
+        SessionStore.event("connection", "$reason $next ‘শুনছি’ দেখলে নির্দেশ দিন।")
+        if (wait > 0L) withTimeoutOrNull(wait) { paused.first { it } }
+    }
+
+    private fun busy(now: Long) = speechActive || modelTurnActive || activeToolJob?.isCompleted == false ||
+        confirmingLocally || queuedBytes.get() > 0 || now < playbackUntil
 
     private suspend fun pumpConnection(connection: LiveConnection): Outcome {
         var rotateAt: Long? = null
@@ -483,22 +417,26 @@ class GeminiLiveSession internal constructor(
                 val deadline = rotateAt
                 val event = when {
                     !setupReady -> withTimeoutOrNull(route.timeoutSeconds * 1000L) { connection.nextEvent() }
-                    deadline != null -> withTimeoutOrNull((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)) { connection.nextEvent() }
-                    else -> connection.nextEvent()
-                }
-                if (paused.value || standby.value || requestedRestart) return Outcome(closeCode = 1000)
-                if (deadline != null && (event == null || SystemClock.elapsedRealtime() >= deadline)) {
-                    if (activeToolJob?.isActive == true || speechActive) {
-                        interruptTask()
-                        reconnectUseHandle = false
-                        SessionStore.event("notice", "সংযোগের সময় শেষ। আগের ফল যাচাই করে আবার নির্দেশ দিন।")
+                    deadline == null -> connection.nextEvent()
+                    else -> {
+                        // Playback and local tools can finish without any further server messages.
+                        val now = SystemClock.elapsedRealtime()
+                        if ((!busy(now) && control.waitingForSpeech) || now >= deadline) {
+                            if (activeCall != null || speechActive) {
+                                interruptTask()
+                                SessionStore.event("notice", "সংযোগের সময় শেষ। আগের ফল যাচাই করে আবার নির্দেশ দিন।")
+                            }
+                            return Outcome(rotate = true)
+                        }
+                        withTimeoutOrNull(minOf(250L, deadline - now)) {
+                            connection.nextEvent() ?: LiveTransportEvent.Closed(1006, "")
+                        } ?: continue
                     }
-                    return Outcome(setupReceived = true, rotate = true, useHandleOnRotate = reconnectUseHandle)
                 }
+                if (paused.value || standby.value || requestedRestart || sendFailed || !currentSession()) return Outcome()
                 if (event == null) {
                     connection.cancel()
-                    return if (setupReady) Outcome(closeCode = 1000, closeReason = "stream ended")
-                    else Outcome(error = ProviderException("Gemini Live সময়মতো প্রস্তুত হয়নি। আবার চেষ্টা করুন।"))
+                    return Outcome(closeCode = 1006)
                 }
                 when (event) {
                     is LiveTransportEvent.Message -> {
@@ -509,14 +447,15 @@ class GeminiLiveSession internal constructor(
                         } catch (_: Exception) {
                             return Outcome(error = ProviderException("Live সেবা থেকে অবৈধ উত্তর এসেছে।"))
                         }
-                        if (message.error != null) return Outcome(setupReceived = setupReady, error = ProviderException(message.error))
+                        if (message.error != null) return Outcome(statusCode = message.errorCode, error = ProviderException(message.error))
                         if (message.setupComplete) {
                             if (setupReady) continue
                             withContext(Dispatchers.IO) { startRecording() }
-                            if (paused.value || requestedRestart) return Outcome(closeCode = 1000)
+                            if (paused.value || requestedRestart || !currentSession()) return Outcome()
                             check(recording) { "মাইক্রোফোন প্রস্তুত হয়নি। আবার চেষ্টা করুন।" }
                             setupReady = true
                             lastActivity = SystemClock.elapsedRealtime()
+                            readyAt = lastActivity
                             canSendRealtime = !paused.value
                             announced = true
                             SessionStore.event("notice", "${route.host} · ${route.model} · ${SystemClock.elapsedRealtime() - lastConnectionAt} ms")
@@ -528,35 +467,22 @@ class GeminiLiveSession internal constructor(
                         if (message.resumable == true && message.resumptionHandle != null) {
                             resumptionHandle = message.resumptionHandle
                         }
-                        message.usage?.let { usage ->
-                            lastUsageTotal = maxOf(lastUsageTotal, usage.totalTokens)
-                            peakContext = maxOf(peakContext, lastUsageTotal)
-                            if (LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens)) {
-                                reconnectAfterTurn = true
-                                reconnectUseHandle = false
-                            }
-                        }
+                        // setup.contextWindowCompression owns the sliding window. Usage can fall
+                        // after compression; even a high-water mark is never a socket deadline.
+                        message.usage?.let { peakContext = maxOf(peakContext, it.totalTokens) }
                         if (message.goAwayTimeLeft != null) {
                             val seconds = message.goAwayTimeLeft.removeSuffix("s").toDoubleOrNull()?.takeIf { it.isFinite() } ?: 1.0
-                            val limit = SystemClock.elapsedRealtime() + (seconds * 1000 - 300).toLong().coerceIn(1L, 60_000L)
+                            val limit = SystemClock.elapsedRealtime() + (seconds * 1000 - 300).toLong().coerceIn(1L, 300_000L)
                             rotateAt = minOf(rotateAt ?: limit, limit)
-                            reconnectAfterTurn = true
-                            reconnectUseHandle = !LiveRotationPolicy.shouldRotate(lastUsageTotal, settings.liveContextTokens)
                         }
                         handleServerContent(message)
                         handleToolMessage(message, connection)
-                        if (reconnectAfterTurn && !modelTurnActive && !speechActive && activeToolJob?.isActive != true) {
-                            return Outcome(setupReceived = true, rotate = true, useHandleOnRotate = reconnectUseHandle)
-                        }
                     }
                     is LiveTransportEvent.Closed -> return Outcome(
-                        setupReceived = setupReady,
                         closeCode = event.code,
                         closeReason = event.reason,
                     )
                     is LiveTransportEvent.Failed -> return Outcome(
-                        setupReceived = setupReady,
-                        failure = event.error,
                         statusCode = event.statusCode,
                         retrySeconds = event.retrySeconds,
                     )
@@ -571,12 +497,16 @@ class GeminiLiveSession internal constructor(
     // ---- Server content and tool calls -------------------------------------------------------
 
     private fun handleServerContent(message: LiveServerMessage) {
-        if (!currentSession() || paused.value || requestedRestart) return
+        if (!currentSession() || paused.value || requestedRestart || sendFailed) return
         if (message.voiceActivity != null || message.audio.isNotEmpty() || message.inputTranscription != null ||
             message.interimInputTranscription != null || message.outputTranscription != null || message.toolCalls.isNotEmpty()) {
             lastActivity = SystemClock.elapsedRealtime()
         }
-        if (message.interrupted) interruptTask(preserveNumbers = true, preserveSpeech = speechActive)
+        if (message.interrupted) {
+            val heard = heardAfterInterrupt
+            interruptTask(preserveNumbers = true, preserveSpeech = speechActive)
+            heardAfterInterrupt = heard
+        }
         val approving = SessionStore.state.value.approvalId
         if (message.voiceActivity == "ACTIVITY_START" && approving == null) {
             usesVoiceEvents = true
@@ -592,10 +522,10 @@ class GeminiLiveSession internal constructor(
             turnHasAudio = false
             blockedScroll = null
             needsNewSpeech = false
+            heardAfterInterrupt = false
             waitForSendRequest = false
             spokenOnce = false
             playbackPath = null
-            directTask = false
             numberChoiceAllowed = false
             cancelOnly = false
             userText.clear()
@@ -608,25 +538,41 @@ class GeminiLiveSession internal constructor(
             lastSpeechEnd = SystemClock.elapsedRealtime()
             firstActionPending = true
             if (!cancelOnly && VoiceCommands.approval(userText.toString()) == null) {
+                directTask = false
                 control.userSpoke()
                 suppressOutput = false
             }
         }
-        if (!settings.liveSpeakReplies && approving == null && message.inputTranscription != null) {
+        val canTranscribe = !needsNewSpeech || (!usesVoiceEvents && heardAfterInterrupt && !message.interrupted)
+        if (!canTranscribe && approving == null && message.inputTranscription != null) {
+            // A stop or pause remains available even if a relay omits its activity signals.
+            if (VoiceCommands.isStop(message.inputTranscription)) { onStop(); throw CancellationException("Voice session stopped by the user") }
+            if (VoiceCommands.isPause(message.inputTranscription)) { pauseSession(); return }
+        }
+        if (!settings.liveSpeakReplies && canTranscribe && approving == null && message.inputTranscription != null) {
             val sentence = userText.toString() + message.inputTranscription
             if (Regex("(?i)(বলে দাও|বলে শোনাও|শুনিয়ে দাও|শুনিয়ে দাও|read aloud|say it aloud)").containsMatchIn(sentence) &&
                 !Regex("(?i)(বলো না|শোনাও না|চুপ|don't|do not)").containsMatchIn(sentence)) spokenOnce = true
         }
         message.interimInputTranscription?.let { text ->
-            if (!paused.value && SessionStore.state.value.confirmation == null) SessionStore.partial(text.take(400))
+            if (!paused.value && canTranscribe && SessionStore.state.value.confirmation == null) SessionStore.partial(text.take(400))
         }
-        if (!paused.value && approving == null && message.inputTranscription != null) {
+        if (!paused.value && canTranscribe && approving == null && message.inputTranscription != null) {
+            // Transcript-only relays may deliver text from the cancelled turn late. Require
+            // new local speech followed by a new transcript; energy by itself cannot act.
+            if (needsNewSpeech) {
+                userText.clear()
+                heardAfterInterrupt = false
+                needsNewSpeech = false
+                modelTurnActive = false
+            }
             val newTranscript = !modelTurnActive && !speechActive && userText.isEmpty()
             if (!usesVoiceEvents && newTranscript && !needsNewSpeech && VoiceCommands.approval(message.inputTranscription) == null) {
                 SessionStore.newTask()
                 if (showingNumbers) numberChoiceAllowed = true
                 directTask = false
                 blockedScroll = null
+                waitForSendRequest = false
             }
             appendChunk(userText, message.inputTranscription)
             val full = userText.toString().trim()
@@ -636,7 +582,7 @@ class GeminiLiveSession internal constructor(
                 VoiceCommands.isCancelTask(full) -> {
                     // A subsequent audio chunk can complete “দাঁড়াও, ব্যাটারি খোলো”.
                     // Cancel pending actions now, but keep the stream open for that correction.
-                    interruptTask(preserveSpeech = speechActive)
+                    interruptTask(preserveSpeech = speechActive, notifyPeer = true)
                     cancelOnly = true
                     userText.clear()
                     userText.append(full)
@@ -653,11 +599,6 @@ class GeminiLiveSession internal constructor(
                 }
             }
         }
-        // Some Live endpoints send transcripts but no voiceActivity, including on barge-in.
-        // Resume the speaker for that reply independently of the tool authorization gate.
-        if (!usesVoiceEvents && !message.interrupted && needsNewSpeech && !cancelOnly &&
-            userText.isNotBlank() && VoiceCommands.approval(userText.toString()) == null &&
-            (message.audio.isNotEmpty() || message.outputTranscription != null)) suppressOutput = false
         val audible = settings.liveSpeakReplies || spokenOnce
         if (!message.interrupted && !suppressOutput && approving == null && !paused.value) {
             if (message.invalidAudio && audible) warnPlayback("Live অডিওর ফরম্যাট সঠিক নয়। ২৪ kHz PCM সমর্থিত মডেল বাছুন।")
@@ -677,44 +618,49 @@ class GeminiLiveSession internal constructor(
                         warnPlayback("উত্তরের অডিওতে দেরি হচ্ছে। স্ক্রিনেও উত্তর দেখুন।")
                     }
                 }
-                if (audible && activeCallId == null && SessionStore.state.value.phase != SessionPhase.Speaking) SessionStore.phase(SessionPhase.Speaking)
+                if (audible && activeCall == null && SessionStore.state.value.phase != SessionPhase.Speaking) SessionStore.phase(SessionPhase.Speaking)
             }
         }
         message.outputTranscription?.let { text ->
             if (!message.interrupted && !suppressOutput && approving == null) {
                 modelTurnActive = true
                 appendChunk(assistantText, text)
-                if (!paused.value && activeCallId == null && SessionStore.state.value.confirmation == null) {
+                if (!paused.value && activeCall == null && SessionStore.state.value.confirmation == null) {
                     if (audible) SessionStore.speaking(assistantText.toString())
                     else SessionStore.response(assistantText.toString())
                 }
             }
         }
-        if (message.turnComplete) {
-            modelTurnActive = message.interactionStatus == "IN_PROGRESS"
-            if (modelTurnActive) return
-            if (audible && !turnHasAudio && assistantText.isNotBlank() && !suppressOutput && !speechActive && approving == null) {
+        if (message.interactionStatus == "IN_PROGRESS" && !suppressOutput) {
+            modelTurnActive = true
+            return
+        }
+        if (message.turnComplete || message.waitingForInput) {
+            if (modelTurnActive || !control.waitingForSpeech) lastActivity = SystemClock.elapsedRealtime()
+            modelTurnActive = false
+            if (activeCall != null || approving != null || speechActive || message.toolCalls.isNotEmpty()) return
+            if (message.turnComplete && audible && !turnHasAudio && assistantText.isNotBlank() && !suppressOutput) {
                 warnPlayback("Live থেকে লেখা এসেছে, অডিও আসেনি। সেটিংসে Gemini-এর কণ্ঠ পরীক্ষা করুন।")
             }
             turnHasAudio = false
             spokenOnce = false
-            if (!speechActive) checkpointTranscripts()
-            if (!paused.value && activeCallId == null && SessionStore.state.value.confirmation == null) {
-                SessionStore.phase(SessionPhase.Listening)
-            }
-        }
-        if (message.waitingForInput && message.interactionStatus != "IN_PROGRESS") {
-            modelTurnActive = false
-            if (!paused.value && activeCallId == null && SessionStore.state.value.confirmation == null) {
-                SessionStore.phase(SessionPhase.Listening)
-            }
-        }
-        if ((message.turnComplete || message.waitingForInput) && !modelTurnActive && !speechActive &&
-            activeCallId == null && message.toolCalls.isEmpty() && approving == null) {
+            checkpointTranscripts()
             control.invalidate()
+            if (!usesVoiceEvents) {
+                // Do not reopen a finished turn on an out-of-order transcript alone.
+                needsNewSpeech = true
+                heardAfterInterrupt = false
+            }
             lastToolScreen = null
             playbackPath = null
+            mediaInspected = false
+            SessionStore.phase(SessionPhase.Listening)
         }
+    }
+
+    private fun respond(connection: LiveConnection, results: List<LiveToolResult>) {
+        if (activeConnection === connection && canSendRealtime && currentSession() &&
+            !connection.send(LiveProtocol.toolResponse(results))) failStream(connection)
     }
 
     private fun handleToolMessage(message: LiveServerMessage, connection: LiveConnection) {
@@ -725,9 +671,9 @@ class GeminiLiveSession internal constructor(
         if (suppressOutput || paused.value || requestedRestart || !setupReady || !currentSession() ||
             message.interrupted || speechActive) {
             message.toolCalls.forEach { control.reject(it.id) }
-            connection.send(LiveProtocol.toolResponse(message.toolCalls.map {
+            respond(connection, message.toolCalls.map {
                 LiveToolResult(it.id, it.name, "Cancelled: user interrupted the turn.")
-            }))
+            })
             return
         }
         if (message.toolCalls.size != 1) {
@@ -735,26 +681,26 @@ class GeminiLiveSession internal constructor(
             val responses = message.toolCalls.map {
                 LiveToolResult(it.id, it.name, "Rejected: request exactly one tool call per step.")
             }
-            connection.send(LiveProtocol.toolResponse(responses))
+            respond(connection, responses)
             return
         }
         val call = message.toolCalls.single()
         if (activeToolJob?.isCompleted == false) {
             control.reject(call.id)
-            connection.send(LiveProtocol.toolResponse(listOf(
+            respond(connection, listOf(
                 LiveToolResult(call.id, call.name, "Rejected: wait for the previous tool result before requesting another action."),
-            )))
+            ))
             return
         }
         val ticket = control.start(call.id, changesDevice = call.name !in setOf("get_screen", "read_browser"))
         if (ticket == null) {
-            connection.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name,
-                "Rejected: duplicate, missing action ID, no fresh speech or action limit. Stop, wait for a new instruction."))))
+            respond(connection, listOf(LiveToolResult(call.id, call.name,
+                "Rejected: duplicate, missing action ID, no fresh speech or action limit. Stop, wait for a new instruction.")))
             return
         }
         modelTurnActive = true
         SessionStore.phase(SessionPhase.Thinking)
-        activeCallId = call.id
+        activeCall = call
         val job = scope.launch {
             val result = try {
                 executeTool(call, ticket)
@@ -767,9 +713,9 @@ class GeminiLiveSession internal constructor(
                 !paused.value && currentSession()) {
                 lastActivity = SystemClock.elapsedRealtime()
                 SessionStore.phase(SessionPhase.Thinking)
-                if (!connection.send(LiveProtocol.toolResponse(listOf(LiveToolResult(call.id, call.name, result))))) connection.cancel()
+                respond(connection, listOf(LiveToolResult(call.id, call.name, result)))
             }
-            if (activeCallId == call.id) activeCallId = null
+            if (activeCall === call) activeCall = null
         }
         activeToolJob = job
         job.invokeOnCompletion {
@@ -777,7 +723,7 @@ class GeminiLiveSession internal constructor(
                 control.finish(ticket)
                 if (activeToolJob === job) {
                     activeToolJob = null
-                    activeCallId = null
+                    if (activeCall === call) activeCall = null
                 }
             }
         }
@@ -1303,9 +1249,7 @@ class GeminiLiveSession internal constructor(
                         val chunk = pending.removeFirst()
                         if (!connection.send(LiveProtocol.realtimeAudio(chunk))) {
                             pending.clear()
-                            withContext(Dispatchers.Main.immediate) {
-                                if (activeConnection === connection && canSendRealtime) listenAgain()
-                            }
+                            withContext(Dispatchers.Main.immediate) { failStream(connection) }
                             break
                         }
                         audioBytes += chunk.size
@@ -1318,8 +1262,10 @@ class GeminiLiveSession internal constructor(
             if (onset.detect(buffer, read)) {
                 val signal = SystemClock.elapsedRealtime()
                 withContext(Dispatchers.Main.immediate) {
-                    if (activeConnection === connection && epoch == micEpoch && canSendRealtime && !confirmingLocally &&
-                        !speechActive && !suppressOutput && currentSession() && (modelTurnActive || activeToolJob?.isActive == true || signal < playbackUntil)) {
+                    if (activeConnection !== connection || epoch != micEpoch || !canSendRealtime || confirmingLocally ||
+                        !currentSession()) return@withContext
+                    lastActivity = signal
+                    if (!speechActive && !suppressOutput && (modelTurnActive || activeToolJob?.isActive == true || signal < playbackUntil)) {
                         if (detectionTimes.size < 500) detectionTimes.add(onset.windowMillis + SystemClock.elapsedRealtime() - signal)
                         // Speaker echo is also acoustic energy. Fence actions immediately,
                         // but wait for Live interruption/activity before cutting off a reply.
@@ -1328,20 +1274,17 @@ class GeminiLiveSession internal constructor(
                             control.invalidate()
                             needsNewSpeech = true
                             lastToolScreen = null
-                        } else interruptTask(preserveNumbers = true)
-                        lastActivity = signal
+                        } else interruptTask(preserveNumbers = true, notifyPeer = true)
+                    }
+                    if (needsNewSpeech && !usesVoiceEvents && signal >= playbackUntil && queuedBytes.get() == 0) {
+                        heardAfterInterrupt = true
                     }
                 }
                 if (epoch != micEpoch || activeConnection !== connection || !canSendRealtime || confirmingLocally || !currentSession()) continue
             }
             if (connection.queueSize() > MAX_AUDIO_QUEUE_BYTES || !connection.send(LiveProtocol.realtimeAudio(buffer.copyOf(read)))) {
                 // Sending the end of a sentence with the middle cut out could reverse a command.
-                withContext(Dispatchers.Main.immediate) {
-                    if (activeConnection === connection && canSendRealtime) {
-                        SessionStore.event("notice", "সংযোগ দুর্বল। ‘শুনছি’ দেখালে আবার বলুন।")
-                        listenAgain()
-                    }
-                }
+                withContext(Dispatchers.Main.immediate) { failStream(connection) }
             } else audioBytes += read.toLong()
         }
     }
@@ -1427,22 +1370,28 @@ class GeminiLiveSession internal constructor(
     private suspend fun idleLoop() {
         while (currentCoroutineContext().isActive) {
             delay(500)
-            if (paused.value || standby.value || !canSendRealtime || confirmingLocally || activeToolJob?.isActive == true) continue
-            if (SystemClock.elapsedRealtime() - lastActivity < 30_000L) continue
+            if (paused.value || standby.value || !canSendRealtime || !currentSession()) continue
+            val now = SystemClock.elapsedRealtime()
+            if (busy(now)) {
+                lastActivity = now
+                continue
+            }
+            if (now - lastActivity < 30_000L) continue
             canSendRealtime = false
             wakeAt = null
             micEpoch++
             standby.value = true
             requestedRestart = true
-            forceFresh = true
             interruptTask()
-            activeConnection?.cancel()
             SessionStore.phase(SessionPhase.Standby)
+            SessionStore.event("notice", "৩০ সেকেন্ড কাজ ছিল না। Live বন্ধ করে ফোনেই ডাক শুনছি।")
+            activeConnection?.cancel()
         }
     }
 
     private fun pauseSession() {
         if (paused.value) return
+        requestedRestart = true
         paused.value = true
         canSendRealtime = false
         wakeAt = null
@@ -1453,15 +1402,20 @@ class GeminiLiveSession internal constructor(
         activeConnection?.cancel()
     }
 
-    private fun interruptTask(preserveNumbers: Boolean = false, preserveSpeech: Boolean = false) {
+    private fun interruptTask(preserveNumbers: Boolean = false, preserveSpeech: Boolean = false, notifyPeer: Boolean = false,
+        preserveHistory: Boolean = false) {
+        val pending = activeCall
+        activeCall = null
         needsNewSpeech = !preserveSpeech
+        heardAfterInterrupt = false
         if (!preserveSpeech) speechActive = false
         spokenOnce = false
+        mediaInspected = false
+        turnHasAudio = false
         playbackPath = null
         control.invalidate()
         activeToolJob?.cancel()
         if (!preserveNumbers) hideNumbers()
-        activeCallId = null
         lastToolScreen = null
         lastFrame = null
         lastFrameContent = null
@@ -1469,14 +1423,22 @@ class GeminiLiveSession internal constructor(
         firstActionPending = false
         suppressOutput = true
         modelTurnActive = false
-        resumptionHandle = null
-        memory.discardTask()
+        if (!preserveHistory) {
+            resumptionHandle = null
+            memory.discardTask()
+        }
         assistantText.clear()
         if (!preserveSpeech) userText.clear()
         interruptPlayback()
         SessionStore.cancelApproval()
         SessionStore.clearResponse()
-        if (!paused.value && !standby.value && SessionStore.state.value.active) SessionStore.phase(SessionPhase.Listening)
+        if (canSendRealtime && !paused.value && !standby.value && currentSession()) SessionStore.phase(SessionPhase.Listening)
+        // A locally cancelled BLOCKING function still needs one response. The server's own
+        // cancellation, a pause or a dead socket does not. Never claim an action was undone.
+        if (notifyPeer && pending != null) activeConnection?.let { connection ->
+            respond(connection, listOf(LiveToolResult(pending.id, pending.name,
+                "Cancelled locally. Outcome unknown. Do not retry. Wait for a new spoken instruction.")))
+        }
     }
 
     private fun hideNumbers() {
@@ -1488,20 +1450,34 @@ class GeminiLiveSession internal constructor(
     }
 
     private fun listenAgain() {
-        val wasPaused = paused.value
-        // The explicit control is a hard boundary. A delayed old call must not be
-        // mistaken for a step belonging to the next utterance.
-        interruptTask()
-        forceFresh = true
-        canSendRealtime = false
-        wakeAt = null
+        if (!currentSession()) return
+        if (paused.value || standby.value) {
+            SessionStore.phase(SessionPhase.Connecting)
+            standby.value = false
+            paused.value = false
+            return
+        }
+        // Repeated taps during setup/backoff must neither replace the socket nor skip the delay.
+        if (!setupReady || !canSendRealtime || requestedRestart || sendFailed) return
+        lastActivity = SystemClock.elapsedRealtime()
         micEpoch++
-        requestedRestart = true
+        wakeAt = null
+        SessionStore.newTask()
+        // Invalidate the local operation, not the conversation. Only a fresh instruction may
+        // restore screen access following a direct private task.
+        val idle = control.waitingForSpeech && !speechActive && !modelTurnActive && activeCall == null && !confirmingLocally
+        interruptTask(notifyPeer = true, preserveHistory = idle)
+    }
+
+    private fun failStream(connection: LiveConnection) {
+        if (activeConnection !== connection || !canSendRealtime || !currentSession()) return
+        canSendRealtime = false
+        sendFailed = true
+        micEpoch++
+        wakeAt = null
         SessionStore.phase(SessionPhase.Connecting)
-        if (!wasPaused) activeConnection?.cancel()
-        directTask = false
-        standby.value = false
-        paused.value = false
+        interruptTask()
+        connection.cancel()
     }
 
     // ---- Prompt and URL ----------------------------------------------------------------------

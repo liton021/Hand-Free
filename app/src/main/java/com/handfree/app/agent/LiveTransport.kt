@@ -3,9 +3,12 @@ package com.handfree.app.agent
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 import okhttp3.OkHttpClient
@@ -29,12 +32,17 @@ class LiveConnection internal constructor(
         channel.receive()
     } catch (_: ClosedReceiveChannelException) {
         null
+    } catch (cancelled: CancellationException) {
+        // A full receive queue cancels the channel to discard stale calls immediately.
+        // Only cancellation of the owning coroutine should end the user's whole session.
+        currentCoroutineContext().ensureActive()
+        LiveTransportEvent.Failed(cancelled, null)
     }
     fun send(message: JsonElement): Boolean = webSocket.send(message.toString())
     fun sendText(text: String): Boolean = webSocket.send(text)
     fun queueSize(): Long = webSocket.queueSize()
     fun close(code: Int = 1000, reason: String = "") { webSocket.close(code, reason) }
-    fun cancel() { webSocket.cancel() }
+    fun cancel() { channel.cancel(); webSocket.cancel() }
 }
 
 class LiveTransport(private val client: OkHttpClient = defaultClient()) {
@@ -77,6 +85,8 @@ class LiveTransport(private val client: OkHttpClient = defaultClient()) {
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                channel.trySend(LiveTransportEvent.Closed(code, reason))
+                channel.close()
                 runCatching { webSocket.close(code, reason) }
             }
 

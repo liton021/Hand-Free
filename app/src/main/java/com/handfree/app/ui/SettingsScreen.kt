@@ -90,7 +90,15 @@ fun SettingsScreen(settings: AppSettings, onBack: () -> Unit, onSave: (AppSettin
                     color = Slate, fontSize = 13.sp, lineHeight = 21.sp)
             }
             HorizontalDivider()
-            SettingSwitch("Hey Jarvis বলে ডাকুন", "সেশন চালুর পর ফোনেই ডাক শুনবে। ৩০ সেকেন্ড কাজ না থাকলে আবার অপেক্ষায় ফিরবে।", draft.liveWakeWord, "live-wake") { draft = draft.copy(liveWakeWord = it) }
+            SettingSwitch("Hey Jarvis বলে ডাকুন", if (draft.liveWakeWord) "শুরুতে ফোনেই ডাক শুনবে। ডাকলে Live চালু হবে।"
+                else "সেশন চালু করলে একই সংযোগে পরপর নির্দেশ দিতে পারবেন।", draft.liveWakeWord, "live-wake") {
+                draft = draft.copy(liveWakeWord = it, keepLiveAfterWake = false)
+            }
+            if (draft.liveWakeWord) SettingSwitch("ডাকের পর Live চালু রাখুন",
+                if (draft.keepLiveAfterWake) "বিরতি বা স্টপ পর্যন্ত মাইকের শব্দ ও অনুমোদিত স্ক্রিনের তথ্য পাঠানো চলবে। ডেটা ও খরচ বাড়তে পারে।"
+                else "কথা ও কাজ শেষ হলে ৩০ সেকেন্ড পর Live বন্ধ করে আবার ডাক শুনবে।", draft.keepLiveAfterWake, "live-keep-after-wake") {
+                draft = draft.copy(keepLiveAfterWake = it)
+            }
             SettingSwitch("শুধু কথোপকথন ও সরাসরি কাজ", "স্ক্রিন পড়া ও ফোন নিয়ন্ত্রণ বন্ধ থাকবে। Accessibility লাগবে না।", draft.voiceOnly, "voice-only") { draft = draft.copy(voiceOnly = it) }
             if (!draft.voiceOnly) {
                 if (Build.VERSION.SDK_INT >= 30) SettingSwitch("স্ক্রিনের ছবি পাঠান", "সেকেন্ডে সর্বোচ্চ একটি ছবি। বন্ধ রাখলেও দৃশ্যমান লেখা ও বাটনের তথ্য যেতে পারে।", draft.liveScreenFrames, "live-frames") { draft = draft.copy(liveScreenFrames = it) }

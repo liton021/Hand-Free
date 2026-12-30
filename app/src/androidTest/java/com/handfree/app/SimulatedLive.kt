@@ -7,6 +7,7 @@ import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -30,6 +31,11 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
     val closed = CompletableDeferred<Unit>()
     @Volatile var connections = 0
         private set
+    @Volatile var setups = 0
+        private set
+    @Volatile var rejectAudio = false
+    @Volatile var queued = 0L
+    val audioFrames = MutableStateFlow(0)
 
     suspend fun read(buffer: ByteArray): Int {
         allowWake.await()
@@ -54,6 +60,7 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
     }
 
     fun fail(status: Int) { events.trySend(LiveTransportEvent.Failed(java.io.IOException("fixture"), status, 30)).getOrThrow() }
+    fun disconnect(code: Int) { events.trySend(LiveTransportEvent.Closed(code, "private fixture detail")).getOrThrow() }
 
     fun receive(json: String) { events.trySend(LiveTransportEvent.Message(json)).getOrThrow() }
     fun speech(type: String) = receive("""{"voiceActivity":{"type":"ACTIVITY_$type"}}""")
@@ -69,9 +76,13 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
 
     override fun send(text: String): Boolean {
         val message = Json.parseToJsonElement(text).jsonObject
-        if ("setup" in message) setup.complete(text)
+        if ("setup" in message) { setups++; setup.complete(text) }
         message["realtimeInput"]?.jsonObject?.let { input ->
-            input["audio"]?.let { audio.complete(it.jsonObject.getValue("mimeType").jsonPrimitive.content) }
+            input["audio"]?.let {
+                if (rejectAudio) return false
+                audioFrames.value++
+                audio.complete(it.jsonObject.getValue("mimeType").jsonPrimitive.content)
+            }
             input["video"]?.let { frame.complete(it.jsonObject.getValue("mimeType").jsonPrimitive.content) }
         }
         message["toolResponse"]?.jsonObject?.get("functionResponses")?.jsonArray?.forEach { value ->
@@ -85,7 +96,7 @@ class SimulatedLive(assets: AssetManager) : WebSocket {
 
     override fun cancel() { events.close(); closed.complete(Unit) }
     override fun close(code: Int, reason: String?): Boolean { cancel(); return true }
-    override fun queueSize() = 0L
+    override fun queueSize() = queued
     override fun request() = Request.Builder().url("https://example.invalid/").build()
     override fun send(bytes: ByteString) = error("Unexpected binary frame")
 }

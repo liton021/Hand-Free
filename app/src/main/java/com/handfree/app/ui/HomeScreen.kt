@@ -104,7 +104,7 @@ fun HomeScreen(
                     Text(if (session.active) "সেশন থামান" else "কথা শুরু করুন", fontSize = 18.sp)
                 }
                 Text(when {
-                    session.phase == SessionPhase.Standby -> "ফোনেই ডাক শুনছি · Google সংযোগ বন্ধ"
+                    session.phase == SessionPhase.Standby -> "ফোনেই ডাক শুনছি · Live সংযোগ বন্ধ"
                     session.phase == SessionPhase.Teaching -> "মাইক ও Live সংযোগ বন্ধ"
                     !settings.configured -> "শুরু করতে Gemini Live সেট আপ করুন"
                     !settings.liveSpeakReplies -> "শুধু কাজ · কণ্ঠে উত্তর বন্ধ"
@@ -136,6 +136,7 @@ fun HomeScreen(
                 Text(when {
                     session.confirmation != null -> "নিচে কাজটি যাচাই করে অনুমতি দিন বা বাতিল করুন।"
                     session.phase == SessionPhase.Standby -> "ডাক দিলে Live চালু হবে। চাইলে ‘আবার শুনুন’ চাপুন।"
+                    session.phase == SessionPhase.Connecting -> session.events.lastOrNull()?.takeIf { it.type == "connection" }?.text ?: "Live সেবায় সংযোগ হচ্ছে…"
                     caption.isNotBlank() -> caption
                     session.phase == SessionPhase.Listening -> "বলুন, আমি শুনছি…"
                     session.phase == SessionPhase.Paused -> "ভাসমান আইকন বা আবার শুনুন বাটনে চাপুন।"

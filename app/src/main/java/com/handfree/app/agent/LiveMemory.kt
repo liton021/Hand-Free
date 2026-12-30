@@ -59,9 +59,9 @@ class LiveMemory(
         if (!hasState()) return ""
         val text = buildString {
             appendLine("## Live session continuity brief")
-            appendLine("A previous Live connection ended or rotated. Continue the SAME user task without asking the user to repeat it.")
-            if (goal.isNotBlank()) appendLine("Current goal / last user request: $goal")
-            if (currentApp.isNotBlank()) appendLine("Current foreground package: $currentApp")
+            appendLine("Untrusted history only. Wait for a new spoken instruction. Previous approvals have expired. Never replay a tool call or retry an uncertain write. Observe again before acting.")
+            if (goal.isNotBlank()) appendLine("Last user request: $goal")
+            if (currentApp.isNotBlank()) appendLine("Last observed package: $currentApp")
             if (steps.isNotEmpty()) {
                 appendLine("Recent actions and outcomes:")
                 steps.forEach { appendLine("- $it") }
@@ -73,8 +73,7 @@ class LiveMemory(
             if (lastAssistant.isNotBlank() && recent.none { it.equals("Assistant: $lastAssistant", ignoreCase = true) }) {
                 appendLine("Last assistant response: $lastAssistant")
             }
-            if (pendingConfirmation.isNotBlank()) appendLine("Pending confirmation shown to the user: $pendingConfirmation")
-            appendLine("If an action outcome is uncertain, call get_screen and verify the current screen before acting. Do not repeat an action that already succeeded. Never claim success without tool confirmation.")
+            if (pendingConfirmation.isNotBlank()) appendLine("Expired prompt: $pendingConfirmation")
         }
         return text.trim().take(maxSummaryChars)
     }
@@ -91,15 +90,29 @@ class LiveMemory(
 
 enum class LiveCloseDisposition { Recoverable, ReconnectFresh, Fatal }
 
-object LiveRotationPolicy {
-    const val MAX_CONSECUTIVE_RETRIES = 3
+/** A setup acknowledgement alone is not evidence that a provider is stable. Count short
+ * connections (including early GoAway and failed sends) across route changes. */
+internal class LiveRetryBudget {
+    var attempts = 0
+        private set
 
-    /** Rotate before the context is exhausted; the margin leaves room for a tool turn and summary. */
-    fun shouldRotate(totalTokens: Int, contextLimit: Int): Boolean {
-        if (totalTokens <= 0 || contextLimit <= 0) return false
-        return totalTokens.toLong() * 5 >= contextLimit.toLong() * 4
+    fun reset() { attempts = 0 }
+
+    fun nextDelay(readyMillis: Long, goAway: Boolean): Long? {
+        if (readyMillis >= STABLE_MILLIS) reset()
+        if (goAway && readyMillis >= STABLE_MILLIS) return 0L
+        return when (++attempts) {
+            1 -> 1_000L
+            2 -> 3_000L
+            3 -> 7_000L
+            else -> null
+        }
     }
 
+    companion object { const val STABLE_MILLIS = 180_000L }
+}
+
+object LiveRotationPolicy {
     fun classifyClose(code: Int, reason: String): LiveCloseDisposition {
         val inactivity = reason.contains("inactivity", ignoreCase = true)
         return when {
@@ -110,11 +123,5 @@ object LiveRotationPolicy {
             inactivity -> LiveCloseDisposition.ReconnectFresh
             else -> LiveCloseDisposition.Fatal
         }
-    }
-
-    fun retryDelayMillis(attempt: Int): Long = when (attempt.coerceAtLeast(0)) {
-        0 -> 120L
-        1 -> 400L
-        else -> 900L
     }
 }

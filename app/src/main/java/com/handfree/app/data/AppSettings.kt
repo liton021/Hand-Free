@@ -23,6 +23,7 @@ data class AppSettings(
     val liveVoice: String = "Kore",
     val liveSpeakReplies: Boolean = true,
     val liveWakeWord: Boolean = false,
+    val keepLiveAfterWake: Boolean = false,
     val liveContextTokens: Int = 65_000,
     val liveSummaryTokens: Int = 8_000,
     val liveScreenFrames: Boolean = true,
@@ -56,6 +57,7 @@ data class AppSettings(
     fun normalized() = copy(liveModel = liveModel.trim().removePrefix("models/"), liveKey = liveKey.trim(), liveVoice = liveVoice.trim())
 
     fun sameSharingAs(old: AppSettings) = liveScreenFrames == old.liveScreenFrames && liveWakeWord == old.liveWakeWord &&
+        keepLiveAfterWake == old.keepLiveAfterWake &&
         voiceOnly == old.voiceOnly && liveRoutes == old.liveRoutes && customFirst == old.customFirst &&
         allowLibrary == old.allowLibrary && allowMedia == old.allowMedia && liveKey == old.liveKey && liveModel == old.liveModel
 }

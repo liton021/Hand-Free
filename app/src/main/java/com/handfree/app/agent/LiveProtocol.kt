@@ -50,6 +50,7 @@ data class LiveServerMessage(
     val usage: LiveUsage? = null,
     val voiceActivity: String? = null,
     val error: String? = null,
+    val errorCode: Int? = null,
 )
 
 /** Pure protocol adapter for Gemini Live BidiGenerateContent over WebSocket. */
@@ -288,6 +289,17 @@ object LiveProtocol {
                 totalTokens = total,
             )
         }
+        val failure = root["error"] as? JsonObject
+        val errorCode = failure?.intValue("code")?.takeIf { it in 400..599 } ?: when (failure?.get("status")?.jsonPrimitive?.contentOrNull) {
+            "RESOURCE_EXHAUSTED" -> 429
+            "UNAUTHENTICATED" -> 401
+            "INVALID_ARGUMENT" -> 400
+            "PERMISSION_DENIED" -> 403
+            "NOT_FOUND" -> 404
+            "UNAVAILABLE" -> 503
+            "INTERNAL" -> 500
+            else -> null
+        }
         val error = when (val value = root["error"]) {
             null -> null
             is JsonObject -> {
@@ -317,6 +329,7 @@ object LiveProtocol {
             usage = usage,
             voiceActivity = (root["voiceActivity"] as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull,
             error = error,
+            errorCode = errorCode,
         )
     }
 
